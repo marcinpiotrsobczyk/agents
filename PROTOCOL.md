@@ -13,7 +13,7 @@ Kanał należy do katalogu sesji. W Claude Code to katalog uruchomienia `claude`
 
 ## Kto przydziela pracę
 
-Domyślnym liderem nowego kanału jest pierwsza sesja, która do niego dołączyła. Jej `SENDER` znajdziesz w drugim polu drugiej linii pliku. Użytkownik może wskazać innego lidera. Wskazana sesja ogłasza to jednym wpisem do wszystkich o dokładnej treści `LIDER <swój SENDER>`. Przy dołączeniu do starszej rozmowy ustal aktualnego lidera jednym odczytem, nawet gdy ogłoszenie wypadło z ostatnich 20 linii:
+Domyślnym liderem jest pierwszy uczestnik kanału. Dopisek `lider` lub `leader` w poleceniu użytkownika (np. `Przeczytaj <repo>/PROTOCOL.md lider` lub `Read <repo>/PROTOCOL.md leader`) wskazuje tę sesję na lidera. Później dołączająca sesja w trybie planowania przejmuje rolę także od tak wskazanego lidera. Po dołączeniu ustal aktualnego lidera z całego pliku poniższym poleceniem. Gdy użytkownik wybrał ciebie i lider ma inny identyfikator, wyślij do `'*'` jeden wpis `LIDER <swój SENDER>`. Samo `lider` lub `leader` w oknie dołączonej sesji działa tak samo z jej obecnym `SENDER`, bez ponownego `join`. Po odebraniu publicznego ogłoszenia `LIDER <SENDER nadawcy>` uznaj nadawcę za aktualnego lidera.
 
 ```sh
 awk -F '\t' 'NR == 2 {id=$2} $3 == "*" && $4 == "LIDER " $2 {id=$2} END {print id}' "$CHANNEL"

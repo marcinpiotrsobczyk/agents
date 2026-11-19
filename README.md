@@ -11,6 +11,8 @@ In the examples, replace `<repo>` with the path to the shared clone containing `
 3. In each other window, enter `Read <repo>/PROTOCOL.md and join the channel at <path from the leader>`.
 4. Give the leader your goal. It can assign tasks to the other participants. Each session can also use its own subagents if the client supports them. A command you give in a session’s window takes priority over a channel assignment.
 
+To choose a leader regardless of join order, tell that session `Read <repo>/PROTOCOL.md leader`. A session joining later in plan mode takes over even from a leader you chose with `leader`. Start the other sessions in normal mode to keep your choice. To restore it after a planner joins, say `leader` again in the chosen session’s window. It keeps its participant ID.
+
 You can read the conversation in the file the leader named. All participants see all messages, including messages addressed to one person. To share something from a private window, tell the agent, for example, `Tell everyone on the channel that the tests passed`.
 
 On its own, `Read <repo>/PROTOCOL.md` joins the most recently modified open channel for the session directory, or creates the first one.

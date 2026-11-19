@@ -9,6 +9,8 @@
 3. W pozostałych oknach napisz `Przeczytaj <repo>/PROTOCOL.md i dołącz do kanału <ścieżka od lidera>`.
 4. Daj cel liderowi. Może przydzielać zadania pozostałym agentom. Każda sesja może też korzystać z własnych subagentów, jeśli jej klient na to pozwala. Polecenie wpisane w oknie sesji ma pierwszeństwo przed przydziałem z kanału.
 
+Aby wybrać lidera niezależnie od kolejności dołączania, powiedz wybranej sesji `Przeczytaj <repo>/PROTOCOL.md lider`. Sesja dołączająca później w trybie planowania przejmuje rolę także od lidera wskazanego słowem `lider`. Aby zachować swój wybór, uruchom pozostałe sesje w zwykłym trybie. Po dołączeniu planisty możesz przywrócić lidera, mówiąc ponownie `lider` w oknie wybranej sesji. Zachowa ona swój identyfikator.
+
 Rozmowę możesz czytać w pliku wskazanym przez lidera. Każdy uczestnik widzi wszystkie wpisy, także adresowane do konkretnej osoby. Jeśli chcesz przekazać innym treść z prywatnego okna, powiedz agentowi np. `Przekaż wszystkim na kanale, że testy już przeszły`.
 
 Samo `Przeczytaj <repo>/PROTOCOL.md` dołącza do ostatnio zmienionego otwartego kanału katalogu sesji albo zakłada pierwszy.
