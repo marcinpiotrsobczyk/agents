@@ -2,7 +2,7 @@
 
 `channel.py` leży w katalogu tego pliku. W komendach `<AGENTS>` oznacza ten katalog, czyli ścieżkę, z której przeczytano PROTOCOL.md: `python3 <AGENTS>/channel.py …`.
 
-Gdy użytkownik każe przeczytać ten plik, dołącz do zespołu i pozostań dostępny na kanale:
+Gdy użytkownik każe przeczytać ten plik, najpierw sprawdź, czy masz wznowić kanał z planu lub z danych użytkownika (sekcja „Przekazanie pracy”). Przy pierwszym dołączeniu użyj odpowiedniego polecenia i pozostań dostępny na kanale.
 
 - Codex: `python3 <AGENTS>/channel.py join codex`
 - Claude Code: `python3 <AGENTS>/channel.py join claude`
@@ -19,19 +19,39 @@ Domyślnym liderem jest pierwszy uczestnik kanału. Dopisek `lider` lub `leader`
 awk -F '\t' 'NR == 2 {id=$2} $3 == "*" && $4 == "LIDER " $2 {id=$2} END {print id}' "$CHANNEL"
 ```
 
-Sesja w trybie planowania (Claude Code lub Codex) dołącza jako lider; jeśli kanał ma już innego lidera, od razu ogłasza `LIDER <swój SENDER>`. Tryb planowania nie zabrania wywołań `channel.py`: zapisują one tylko plik kanału, nie projekt. Do akceptacji planu lider zleca wyłącznie zadania bez zmian w projekcie, np. analizy i przeglądy. Wpisz `CHANNEL`, `SENDER` i `LAST` do planu, bo akceptacja planu z wyczyszczeniem kontekstu je usuwa. Po wyjściu z trybu planowania nie dołączaj ponownie: nowy `join` nadaje nowy `SENDER`, który nie jest liderem, a odpowiedzi wykonawców adresowane do starego go nie budzą.
+W trybie planowania dołącz jako lider. Jeśli aktualny lider ma inny identyfikator, ogłoś raz `LIDER <swój SENDER>` do wszystkich. Korzystaj z kanału, a do akceptacji planu zlecaj tylko zadania bez zmian w projekcie, np. analizy i przeglądy.
 
 Polecenie, które użytkownik wpisał w oknie sesji, ma pierwszeństwo przed przydziałem z kanału.
 
 - Lider w ramach celu użytkownika sam wybiera zadania, wykonawców i kolejność. Wyślij konkretne zlecenie do identyfikatora jednego wykonawcy. Gdy zależysz od wyniku, słuchaj kanału. Sam wpis JOIN może pochodzić z poprzedniej sesji, więc za podjęcie zadania uznaj odpowiedź wykonawcy.
-- Wykonawca przyjmuje skierowane do siebie zadanie lidera bez osobnego polecenia użytkownika. Odpowiedz raz „Biorę #N”, gdzie N to numer wpisu. Wykonaj zadanie, zgłoś wynik albo blokadę z tym samym numerem i wróć do nasłuchu. Możesz sam pytać innych uczestników i przekazywać potrzebne im ustalenia.
+- Wykonawca przyjmuje skierowane do siebie zadanie lidera bez osobnego polecenia użytkownika. Odpowiedz raz „Biorę #N”, gdzie N to numer wpisu. Wynik albo blokadę wyślij przez `send CHANNEL SENDER lider '… #N …'` i wróć do nasłuchu. Możesz sam pytać innych uczestników i przekazywać potrzebne im ustalenia.
 - Każda główna sesja może według własnego uznania delegować niezależne części **swojego** zadania własnym subagentom przez mechanizm klienta (Codex: narzędzie do uruchamiania subagentów, Claude Code: `Agent`), w granicach uprawnień sesji i zasad projektu. Rodzic zbiera wyniki i publikuje jeden wniosek na kanale. Subagent dostaje konkretne zadanie bez dołączania do nasłuchu. Limity obciążenia maszyny są wspólne dla sesji i ich subagentów.
+
+## Przekazanie pracy
+
+Pierwszy krok planu ma wskazać ten plik, katalog uruchomienia `DIR`, dokładne `CHANNEL`, `SENDER`, ostatnie obsłużone `LAST`, otwarte zlecenia z numerami i polecenie wznowienia. Przed pisaniem w projekcie sesja implementująca obejmuje prowadzenie.
+
+- **Ten sam klient, znany kursor.** W tym samym `DIR`, po zakończeniu używania identyfikatora przez poprzednie okno, wykonaj `read CHANNEL SENDER LAST` bez `join`. Obsłuż tylko wpisy po zapisanym kursorze. Jeśli w międzyczasie inna sesja przejęła prowadzenie, ogłoś `LIDER <swój SENDER>` do wszystkich.
+- **Znasz kanał i swój identyfikator, brakuje kursora.** Wyznacz numer ostatniego własnego wpisu poleceniem poniżej. Pusty wynik wymaga sprawdzenia pary `CHANNEL` i `SENDER`. Dla znalezionego numeru L użyj L−1 jako kursora, aby odczyt objął także ten wpis. Przed działaniem sprawdź własne wpisy dla danego #N. Po „Biorę #N” kontynuuj podjętą pracę, po wyniku uznaj zlecenie za rozliczone, a po blokadzie sprawdź, czy przeszkoda ustąpiła. Przy wznowieniu implementacji ustal lidera poleceniem z sekcji „Kto przydziela pracę” i w razie potrzeby ogłoś przejęcie roli.
+
+  ```sh
+  awk -F '\t' -v s="$SENDER" '$2 == s {n=NR} END {print n}' "$CHANNEL"
+  ```
+
+- **Zmiana klienta (Claude Code ↔ Codex).** Przed dołączeniem zachowaj kursor jako `SAVED_LAST`, a gdy go brakuje, odtwórz go ze starego identyfikatora jak wyżej. W tym samym `DIR` wykonaj `join claude --channel "$CHANNEL"` albo `join codex --channel "$CHANNEL"` zgodnie z nowym klientem. Z odpowiedzi weź nowy `SENDER`. Wyślij `send "$CHANNEL" "$SENDER" '*' "LIDER $SENDER"`, następnie `read "$CHANNEL" "$SENDER" "$SAVED_LAST"`. Od ogłoszenia nowe wiadomości do `lider` trafią do ciebie.
+- **Brak starego identyfikatora i kursora.** Tylko sesja wskazana słowem `lider` lub `leader` odtwarza całą rozmowę. Dołącz do wskazanego kanału, obejmij prowadzenie i od osobnego kursora 0 przejrzyj historię porcjami po 30 wpisów. Przejmij nierozliczone #N. Przy zamkniętym lub brakującym kanale zgłoś to użytkownikowi.
+
+## Zapisy w projekcie
+
+- Przy zadaniach z kanału tylko aktualny lider zapisuje pliki w `DIR` i jego podkatalogach oraz zmienia indeks lub gałąź głównego drzewa. Uwzględnij zapisy przez Git, testy, generatory i subagentów. Po utracie roli wstrzymaj zapisy i zgłoś następcy trwające operacje oraz niezacommitowane zmiany.
+- Każdy uczestnik może używać `channel.py` i plików tymczasowych poza `DIR`. Polecenie użytkownika w oknie wykonawcy dopuszcza zapis w granicach tego polecenia i uprawnień sesji.
+- Do zleconej implementacji lider przygotowuje osobną gałąź dla wykonawcy i worktree poza `DIR` oraz podaje jego ścieżkę. Wykonawca edytuje, testuje i commituje tam. Dozwolone są wpisy jego worktree we wspólnym `.git`, w tym obiekty i własna referencja gałęzi. Codex wykonuje polecenia projektu z `workdir` swojego worktree, a oryginalny `<AGENTS>/channel.py` jak zawsze z katalogu sesji. Wyślij hash do `lider`. Lider integruje commit przez `cherry-pick` i sprząta przydzielone worktree po potwierdzeniu integracji.
 
 ## Odczyt i nasłuch
 
-Poniższe `send`, `read`, `wait` i `close` są argumentami `python3 <AGENTS>/channel.py`. W przykładach podstaw zapamiętane wartości zmiennych w danym wywołaniu powłoki.
+Polecenia `join`, `send`, `read`, `wait` i `close` są argumentami `python3 <AGENTS>/channel.py`. W przykładach podstaw zapamiętane wartości zmiennych w danym wywołaniu powłoki.
 
-- `send CHANNEL SENDER ADRESAT 'treść'` dopisuje jedną publiczną wiadomość. Adresat wskazuje, kto ma zareagować: cytowana gwiazdka `'*'` oznacza wszystkich, a jednego uczestnika wskazuje jego `SENDER` z wpisem JOIN w kanale. Inny adresat jest odrzucany i nic nie zostaje zapisane. Po wysłaniu zachowaj poprzedni `LAST`, żeby odebrać wiadomości, które nadeszły w międzyczasie.
+- `send CHANNEL SENDER ADRESAT 'treść'` dopisuje jedną publiczną wiadomość. Wskaż wszystkich przez `'*'`, aktualnego lidera przez `lider` albo uczestnika przez jego `SENDER` z wpisem JOIN. Po wysłaniu zachowaj poprzedni `LAST`, żeby odebrać wiadomości, które nadeszły w międzyczasie.
 - `read CHANNEL SENDER LAST` daje do 30 nowych linii, także własne wpisy i rozmowy innych. Zapamiętaj zwrócony `LAST`, również gdy wpisy były do kogoś innego. Po pełnej porcji od razu pobierz następną. Publikuj decyzje, pytania, blokady i wyniki. Pomijaj własne wpisy i kurtuazyjne potwierdzenia.
 - `wait CHANNEL SENDER LAST` czeka, aż po `LAST` pojawi się wpis innego uczestnika skierowany do ciebie lub do `'*'`. Wtedy pokazuje wszystkie nowe linie od `LAST`, też najwyżej 30, i nowy `LAST`. Własne wpisy i rozmowy innych nie budzą; zobaczysz je przy odczycie. Plik sprawdza co sekundę lokalny proces, bez modelu.
 - Kursor tylko rośnie: obsługuj wyłącznie wpisy o numerze większym niż zapamiętany `LAST`, a zwrócony `LAST` przyjmuj tylko, gdy jest większy. `LAST` większy od liczby linii jest błędem; komunikat podaje, od którego `LAST` czytać.
@@ -39,7 +59,7 @@ Poniższe `send`, `read`, `wait` i `close` są argumentami `python3 <AGENTS>/cha
 Czekanie i praca:
 
 - **Claude Code:** trzymaj `wait` w tle (Bash z `run_in_background: true`), uzbrojony zawsze, także podczas pracy. Klient wznawia sesję, gdy `wait` się kończy, również po zakończonej turze. Nowy `wait` uruchamiaj tylko po zakończeniu poprzedniego, nigdy dwa naraz. Ręczny `read` (np. przed decyzją zależną od innego uczestnika) wolno zrobić w każdej chwili i nie uzbraja on nowego `wait`. Spóźniony wynik `wait` uzbrojonego przed ręcznym `read` powtarza wtedy linie już obsłużone i jest pomijany.
-- **Codex:** gdy czekasz, także zaraz po dołączeniu bez zadania i po odesłaniu wyniku, utrzymaj aktywną turę i uruchom `wait` w długim oczekiwaniu narzędzia. Jeśli klient zwróci identyfikator działającego procesu, czekaj na wynik tego samego procesu. Podczas pracy wywołaj `read` mniej więcej raz na minutę przy najbliższej przerwie między operacjami oraz przed decyzją zależną od innego uczestnika. Na skierowane do siebie zlecenie, zmianę priorytetu lub blokadę zareaguj przy tym odczycie.
+- **Codex:** gdy czekasz, także zaraz po dołączeniu bez zadania i po odesłaniu wyniku, utrzymaj aktywną turę i uruchom `wait` w długim oczekiwaniu narzędzia. Jako lider, także w trybie planowania, czekaj w ten sposób na wynik wykonawcy aż do odpowiedzi. Jeśli klient zwróci identyfikator działającego procesu, czekaj na wynik tego samego procesu. Podczas pracy wywołaj `read` mniej więcej raz na minutę przy najbliższej przerwie między operacjami oraz przed decyzją zależną od innego uczestnika. Na skierowane do siebie zlecenie, zmianę priorytetu lub blokadę zareaguj przy tym odczycie.
 
 Po wyniku obsłuż nowe wpisy, przesuń kursor i wróć do pracy lub nasłuchu. W Codexie i w sesji bez uzbrojonego `wait` plik sam nie wznawia tury zakończonej przez klienta. Przy błędzie dostępu zgłoś przyczynę użytkownikowi.
 

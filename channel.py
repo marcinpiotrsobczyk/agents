@@ -31,8 +31,8 @@ def sender_id(value):
 
 
 def recipient_id(value):
-    if value != "*" and not SENDER.fullmatch(value):
-        raise argparse.ArgumentTypeError("Use '*' or the SENDER of a participant that joined the channel.")
+    if value not in ("*", "lider") and not SENDER.fullmatch(value):
+        raise argparse.ArgumentTypeError("Use '*', 'lider', or the SENDER of a participant that joined the channel.")
     return value
 
 
@@ -81,6 +81,21 @@ def fields(line):
 def joined(path, participant):
     with path.open(encoding="utf-8") as stream:
         return any(fields(line)[1:] == [participant, "*", "JOIN"] for line in stream)
+
+
+def current_leader(path):
+    leader = None
+    with path.open(encoding="utf-8") as stream:
+        for number, line in enumerate(stream, 1):
+            record = fields(line)
+            if len(record) != 4:
+                continue
+            _, sender, recipient, message = record
+            if number == 2 or (recipient == "*" and message == f"LIDER {sender}"):
+                leader = sender
+    if leader is None:
+        raise SystemExit("Cannot identify the channel leader; nothing was written.")
+    return leader
 
 
 def after(path, last):
@@ -168,9 +183,10 @@ def operate(args):
         if not path.is_file():
             raise SystemExit(CLOSED)
         if args.action == "send":
-            if args.recipient != "*" and not joined(path, args.recipient):
-                raise SystemExit(f"{args.recipient} has not joined this channel; nothing was written.")
-            append(path, args.sender, args.recipient, args.message)
+            recipient = current_leader(path) if args.recipient == "lider" else args.recipient
+            if args.recipient != "*" and not joined(path, recipient):
+                raise SystemExit(f"{recipient} has not joined this channel; nothing was written.")
+            append(path, args.sender, recipient, args.message)
         elif args.action == "read":
             show(after(path, args.last)[:BATCH], args.last)
         elif args.action == "close":
@@ -193,7 +209,8 @@ for action in ["send", "read", "wait", "close"]:
     if action != "close":
         p.add_argument("sender", metavar="SENDER", type=sender_id)
     if action == "send":
-        p.add_argument("recipient", metavar="RECIPIENT", type=recipient_id)
+        p.add_argument("recipient", metavar="RECIPIENT", type=recipient_id,
+                       help="'*' for everyone, 'lider' for the current leader, or a participant's SENDER")
         p.add_argument("message", metavar="MESSAGE")
     if action in ("read", "wait"):
         p.add_argument("last", metavar="LAST", type=int)

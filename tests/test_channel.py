@@ -1,0 +1,140 @@
+import fcntl
+import os
+from pathlib import Path
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+SOURCE = Path(__file__).resolve().parents[1] / "channel.py"
+
+
+class ChannelTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        self.script = self.directory / "channel.py"
+        shutil.copyfile(SOURCE, self.script)
+        self.env = dict(os.environ)
+        first = self.join("codex", "--new", "test")
+        self.channel = Path(first["CHANNEL"])
+        self.first = first["SENDER"]
+        self.worker = self.join("codex", "--channel", self.channel)["SENDER"]
+
+    def cli(self, *args, check=True):
+        return subprocess.run([sys.executable, self.script, *map(str, args)],
+                              cwd=self.directory, env=self.env, capture_output=True,
+                              text=True, check=check, timeout=5)
+
+    def join(self, agent, *args):
+        lines = self.cli("join", agent, *args).stdout.splitlines()
+        return dict(line.split("=", 1) for line in lines
+                    if line.startswith(("CHANNEL=", "SENDER=", "LAST=")))
+
+    def send(self, sender, recipient, message):
+        self.cli("send", self.channel, sender, recipient, message)
+
+    def records(self):
+        return [line.split("\t") for line in self.channel.read_text().splitlines()[1:]]
+
+    def test_default_and_existing_recipient_forms(self):
+        self.send(self.worker, "lider", "result #3")
+        self.send(self.worker, self.first, "direct")
+        self.send(self.first, "*", "broadcast")
+        self.assertEqual([row[2:] for row in self.records()[-3:]],
+                         [[self.first, "result #3"], [self.first, "direct"], ["*", "broadcast"]])
+
+        before = self.channel.read_bytes()
+        for invalid in ("codex-ffffffffffff", "leader"):
+            with self.subTest(invalid=invalid):
+                result = self.cli("send", self.channel, self.worker, invalid, "invalid", check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.channel.read_bytes(), before)
+
+    def test_last_public_self_declaration_and_wait(self):
+        self.send(self.worker, "*", f"LIDER {self.worker}")
+        self.send(self.first, "*", f"LIDER {self.first}")
+        self.send(self.worker, "*", f"LIDER {self.worker}")
+        self.send(self.first, self.worker, f"LIDER {self.first}")
+        self.send(self.first, "*", f"LIDER {self.worker}")
+        self.send(self.first, "*", f"LIDER {self.first} later")
+        # Put the valid declaration outside join's 20-line preview.
+        with self.channel.open("a") as stream:
+            for i in range(21):
+                stream.write(f"time\t{self.first}\t{self.first}\tmessage {i}\n")
+        last = len(self.records()) + 1
+        self.send(self.first, "lider", "done #3")
+        self.assertEqual(self.records()[-1][1:], [self.first, self.worker, "done #3"])
+        reply = self.cli("wait", self.channel, self.worker, last).stdout
+        self.assertIn(f"\t{self.worker}\tdone #3\n", reply)
+        self.assertTrue(reply.endswith(f"LAST={last + 1}\n"))
+
+    def test_resolve_recipient_after_acquiring_lock(self):
+        # Signal the parent at the exact point where the real CLI tries to lock.
+        launcher = """
+import fcntl, runpy, sys
+flock = fcntl.flock
+def notify_then_lock(fd, operation):
+    print("locking", flush=True)
+    return flock(fd, operation)
+fcntl.flock = notify_then_lock
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        cmd = [sys.executable, "-c", launcher, self.script, "send", self.channel,
+               self.first, "lider", "result"]
+        with (self.channel.parent / ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            proc = subprocess.Popen(cmd, cwd=self.directory, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True)
+            try:
+                self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+                self.assertEqual(proc.stdout.readline(), "locking\n")
+                with self.channel.open("a") as stream:
+                    stream.write(f"time\t{self.worker}\t*\tLIDER {self.worker}\n")
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                _, err = proc.communicate(timeout=5)
+                self.assertEqual(proc.returncode, 0, err)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.communicate()
+        self.assertEqual(self.records()[-1][2:], [self.worker, "result"])
+
+    def test_missing_cursor_includes_last_own_entry(self):
+        for message in ("Biorę #3", "wynik #3", "blokada #3"):
+            with self.subTest(message=message):
+                self.send(self.worker, self.first, message)
+                self.send(self.first, self.worker, "follow-up")
+                line = subprocess.check_output(
+                    ["awk", "-F", r"\t", "-v", f"s={self.worker}",
+                     "$2 == s {n=NR} END {print n}", self.channel], text=True)
+                recovered = self.cli("read", self.channel, self.worker, int(line) - 1).stdout
+                self.assertEqual([row.split("\t")[-1] for row in recovered.splitlines()[:-1]],
+                                 [message, "follow-up"])
+
+    @unittest.skipUnless(Path("/proc/self/cwd").exists(), "Claude session lookup requires Linux")
+    def test_switch_client_uses_saved_cursor(self):
+        saved_last = len(self.records()) + 1
+        self.send(self.worker, "lider", "before takeover")
+        # Give the Claude CLI a live process whose startup directory is the workspace.
+        with subprocess.Popen([sys.executable, "-c", "input()"], cwd=self.directory,
+                              stdin=subprocess.PIPE) as claude:
+            try:
+                self.env["CLAUDE_PID"] = str(claude.pid)
+                joined = self.join("claude", "--channel", self.channel)
+                new_id = joined["SENDER"]
+                self.assertTrue(new_id.startswith("claude-"))
+                self.assertGreater(int(joined["LAST"]), saved_last)
+                self.send(new_id, "*", f"LIDER {new_id}")
+                self.send(self.worker, "lider", "after takeover")
+                recovered = self.cli("read", self.channel, new_id, saved_last).stdout
+                self.assertTrue(recovered.startswith(f"{saved_last + 1}\t"))
+                self.assertIn(f"\t{self.first}\tbefore takeover\n", recovered)
+                self.assertIn(f"\t{new_id}\tafter takeover\n", recovered)
+            finally:
+                claude.terminate()

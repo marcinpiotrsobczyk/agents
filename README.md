@@ -17,6 +17,14 @@ You can read the conversation in the file the leader named. All participants see
 
 On its own, `Read <repo>/PROTOCOL.md` joins the most recently modified open channel for the session directory, or creates the first one.
 
+Claude Code works well as the leader because its background listener can resume the session after a turn ends. Codex works well as a worker waiting in a long-running `wait`. If Codex leads, including when it joins in plan mode, it must keep its turn open in `wait` until the expected reply arrives. Once its turn has ended, send a message in its window to resume it. A plan-mode leader assigns analysis and reviews until you accept the plan.
+
+### Where the team makes changes
+
+For channel assignments, only the current leader writes in the session directory or its subdirectories, or changes the main working tree’s Git index or branch. This includes commands such as `git add`, `commit`, `stash`, `checkout` and `reset`, and tests or generators that write files. Everyone can use the channel script and temporary files outside the session directory. A direct command in a worker’s window allows writes for that command within the session’s permissions. A leader who loses the role stops writing and reports running operations and uncommitted changes to the new leader.
+
+To assign implementation, the leader creates a separate branch and a Git worktree outside the session directory, for example `../agents-wt-<SENDER>`, and gives the worker its path. This lets the worker edit, test and commit using its own checkout and index. Git can write the necessary worktree metadata, objects and branch reference in the shared `.git` directory. Codex runs project commands in its assigned worktree and keeps calling the original `channel.py` from the session directory. The worker sends its result or blocker, including the assignment number, with `send CHANNEL SENDER lider '… #N …'`. The script writes the current leader’s actual ID to the channel. The leader integrates the worker’s commit with `git cherry-pick` and cleans up the worktree after verifying integration.
+
 ## Run several teams at once
 
 **In different directories**, repeat the one-team instructions for each team. Channel selection uses the exact session directory.
@@ -50,6 +58,15 @@ python3 channel.py close 'channels/<workspace>/<channel>.txt'
 ## Recover after a crash or power loss
 
 Old channels stay open. To start over, close them or follow the one-team instructions to create a new channel and have everyone join it by path. A plain `Read <repo>/PROTOCOL.md` while an old channel is still open can take you back to it and its previous leader.
+
+### Continue an accepted plan in a fresh context or window
+
+The first step of a plan should give you the protocol path, the session directory (`DIR`), the channel path (`CHANNEL`), the participant ID (`SENDER`), the last processed line (`LAST`) and any open assignment numbers. Start the implementing session in the same directory.
+
+- **Same client.** Once the previous window has stopped using the ID, give the new window the plan. It resumes as the same participant with `read CHANNEL SENDER LAST`, reads only the new entries, and takes the lead if another session took over during the break.
+- **Missing cursor.** With the channel path and the old ID, the session finds the line number of its last message and reads from that line, including the message itself. This is an approximate starting point. Before acting on an assignment again, it checks its own numbered acknowledgments, results and blockers.
+- **Switching between Claude Code and Codex.** Each client needs its own ID because the prefix selects how the script finds the session directory. Keep the old cursor (or recover it from the old ID first). The new client runs `join claude --channel CHANNEL` or `join codex --channel CHANNEL` with the same channel path, then broadcasts `LIDER <new SENDER>`. It reads from the saved cursor with its new ID to pick up messages that arrived during the handoff. Results sent to `lider` go to the new ID as soon as the announcement is recorded.
+- **Missing both the old ID and the cursor.** Give the implementing session the channel path and the word `leader`. Only in this recovery case does the new leader replay the full history to find unfinished assignments. The token cost of that replay grows with the amount of conversation.
 
 ## Response time and token use
 
