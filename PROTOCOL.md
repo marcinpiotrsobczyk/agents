@@ -19,7 +19,7 @@ Domyślnym liderem jest pierwszy uczestnik kanału. Dopisek `lider` lub `leader`
 awk -F '\t' 'NR == 2 {id=$2} $3 == "*" && $4 == "LIDER " $2 {id=$2} END {print id}' "$CHANNEL"
 ```
 
-W trybie planowania dołącz jako lider. Jeśli aktualny lider ma inny identyfikator, ogłoś raz `LIDER <swój SENDER>` do wszystkich. Korzystaj z kanału, a do akceptacji planu zlecaj tylko zadania bez zmian w projekcie, np. analizy i przeglądy.
+W trybie planowania dołącz jako lider. Jeśli aktualny lider ma inny identyfikator, ogłoś raz `LIDER <swój SENDER>` do wszystkich. Tryb planowania nie zabrania wywołań `channel.py` w granicach uprawnień klienta: zapisują one tylko dane kanału w `<AGENTS>/channels/`, nie projekt. Do akceptacji planu zlecaj tylko zadania bez zmian w projekcie, np. analizy i przeglądy.
 
 Polecenie, które użytkownik wpisał w oknie sesji, ma pierwszeństwo przed przydziałem z kanału.
 
@@ -29,29 +29,29 @@ Polecenie, które użytkownik wpisał w oknie sesji, ma pierwszeństwo przed prz
 
 ## Przekazanie pracy
 
-Pierwszy krok planu ma wskazać ten plik, katalog uruchomienia `DIR`, dokładne `CHANNEL`, `SENDER`, ostatnie obsłużone `LAST`, otwarte zlecenia z numerami i polecenie wznowienia. Przed pisaniem w projekcie sesja implementująca obejmuje prowadzenie.
+Pierwszy krok planu ma wskazać ten plik, katalog uruchomienia `DIR`, dokładne `CHANNEL`, `SENDER`, ostatnie obsłużone `LAST`, otwarte zlecenia z numerami i polecenie wznowienia. W tej sekcji rolę zmienia tylko wznowienie zaakceptowanego planu lidera: przed zapisem w `DIR` ustal lidera poleceniem z sekcji „Kto przydziela pracę” i, gdy ma on inny identyfikator, ogłoś `LIDER <swój SENDER>` do wszystkich. Wznowienie zlecenia wykonawcy, przydział worktree ani utrata kursora nie zmieniają roli. Jawny wybór użytkownika i reguła dołączającego planisty obowiązują bez zmian.
 
-- **Ten sam klient, znany kursor.** W tym samym `DIR`, po zakończeniu używania identyfikatora przez poprzednie okno, wykonaj `read CHANNEL SENDER LAST` bez `join`. Obsłuż tylko wpisy po zapisanym kursorze. Jeśli w międzyczasie inna sesja przejęła prowadzenie, ogłoś `LIDER <swój SENDER>` do wszystkich.
-- **Znasz kanał i swój identyfikator, brakuje kursora.** Wyznacz numer ostatniego własnego wpisu poleceniem poniżej. Pusty wynik wymaga sprawdzenia pary `CHANNEL` i `SENDER`. Dla znalezionego numeru L użyj L−1 jako kursora, aby odczyt objął także ten wpis. Przed działaniem sprawdź własne wpisy dla danego #N. Po „Biorę #N” kontynuuj podjętą pracę, po wyniku uznaj zlecenie za rozliczone, a po blokadzie sprawdź, czy przeszkoda ustąpiła. Przy wznowieniu implementacji ustal lidera poleceniem z sekcji „Kto przydziela pracę” i w razie potrzeby ogłoś przejęcie roli.
+- **Ten sam klient, znany kursor.** W tym samym `DIR`, po zakończeniu używania identyfikatora przez poprzednie okno, wykonaj `read CHANNEL SENDER LAST` bez `join`. Obsłuż tylko wpisy po zapisanym kursorze.
+- **Znasz kanał i swój identyfikator, brakuje kursora.** Wyznacz numer ostatniego własnego wpisu poleceniem poniżej. Pusty wynik wymaga sprawdzenia pary `CHANNEL` i `SENDER`. Dla znalezionego numeru L użyj L−1 jako kursora, aby odczyt objął także ten wpis. Przed działaniem sprawdź własne wpisy dla danego #N. Po „Biorę #N” kontynuuj podjętą pracę, po wyniku uznaj zlecenie za rozliczone, a po blokadzie sprawdź, czy przeszkoda ustąpiła.
 
   ```sh
   awk -F '\t' -v s="$SENDER" '$2 == s {n=NR} END {print n}' "$CHANNEL"
   ```
 
-- **Zmiana klienta (Claude Code ↔ Codex).** Przed dołączeniem zachowaj kursor jako `SAVED_LAST`, a gdy go brakuje, odtwórz go ze starego identyfikatora jak wyżej. W tym samym `DIR` wykonaj `join claude --channel "$CHANNEL"` albo `join codex --channel "$CHANNEL"` zgodnie z nowym klientem. Z odpowiedzi weź nowy `SENDER`. Wyślij `send "$CHANNEL" "$SENDER" '*' "LIDER $SENDER"`, następnie `read "$CHANNEL" "$SENDER" "$SAVED_LAST"`. Od ogłoszenia nowe wiadomości do `lider` trafią do ciebie.
+- **Zmiana klienta (Claude Code ↔ Codex).** Przed dołączeniem zachowaj kursor jako `SAVED_LAST`, a gdy go brakuje, odtwórz go ze starego identyfikatora jak wyżej. W tym samym `DIR` wykonaj `join claude --channel "$CHANNEL"` albo `join codex --channel "$CHANNEL"` zgodnie z nowym klientem. Z odpowiedzi weź nowy `SENDER`. Przy planie lidera wyślij `send "$CHANNEL" "$SENDER" '*' "LIDER $SENDER"`; od ogłoszenia nowe wiadomości do `lider` trafią do ciebie. Wykonawca od razu wysyła do `lider` nowy `SENDER` ze starym identyfikatorem i otwartymi #N, bo zlecenia adresowane do starego identyfikatora go nie obudzą. Następnie wykonaj `read "$CHANNEL" "$SENDER" "$SAVED_LAST"`.
 - **Brak starego identyfikatora i kursora.** Tylko sesja wskazana słowem `lider` lub `leader` odtwarza całą rozmowę. Dołącz do wskazanego kanału, obejmij prowadzenie i od osobnego kursora 0 przejrzyj historię porcjami po 30 wpisów. Przejmij nierozliczone #N. Przy zamkniętym lub brakującym kanale zgłoś to użytkownikowi.
 
 ## Zapisy w projekcie
 
 - Przy zadaniach z kanału tylko aktualny lider zapisuje pliki w `DIR` i jego podkatalogach oraz zmienia indeks lub gałąź głównego drzewa. Uwzględnij zapisy przez Git, testy, generatory i subagentów. Po utracie roli wstrzymaj zapisy i zgłoś następcy trwające operacje oraz niezacommitowane zmiany.
 - Każdy uczestnik może używać `channel.py` i plików tymczasowych poza `DIR`. Polecenie użytkownika w oknie wykonawcy dopuszcza zapis w granicach tego polecenia i uprawnień sesji.
-- Do zleconej implementacji lider przygotowuje osobną gałąź dla wykonawcy i worktree poza `DIR` oraz podaje jego ścieżkę. Wykonawca edytuje, testuje i commituje tam. Dozwolone są wpisy jego worktree we wspólnym `.git`, w tym obiekty i własna referencja gałęzi. Codex wykonuje polecenia projektu z `workdir` swojego worktree, a oryginalny `<AGENTS>/channel.py` jak zawsze z katalogu sesji. Wyślij hash do `lider`. Lider integruje commit przez `cherry-pick` i sprząta przydzielone worktree po potwierdzeniu integracji.
+- Do zleconej implementacji lider przygotowuje osobną gałąź dla wykonawcy i worktree obok katalogu najwyższego poziomu repozytorium (`git -C "$DIR" rev-parse --show-toplevel`), czyli poza jego drzewem roboczym, i podaje jego ścieżkę. Wykonawca edytuje, testuje i commituje tam. Dozwolone są wpisy jego worktree we wspólnym `.git`, w tym obiekty i własna referencja gałęzi. Codex wykonuje polecenia projektu z `workdir` swojego worktree, a oryginalny `<AGENTS>/channel.py` jak zawsze z katalogu sesji. Wyślij hash do `lider`. Lider integruje commit przez `cherry-pick` i sprząta przydzielone worktree po potwierdzeniu integracji.
 
 ## Odczyt i nasłuch
 
 Polecenia `join`, `send`, `read`, `wait` i `close` są argumentami `python3 <AGENTS>/channel.py`. W przykładach podstaw zapamiętane wartości zmiennych w danym wywołaniu powłoki.
 
-- `send CHANNEL SENDER ADRESAT 'treść'` dopisuje jedną publiczną wiadomość. Wskaż wszystkich przez `'*'`, aktualnego lidera przez `lider` albo uczestnika przez jego `SENDER` z wpisem JOIN. Po wysłaniu zachowaj poprzedni `LAST`, żeby odebrać wiadomości, które nadeszły w międzyczasie.
+- `send CHANNEL SENDER ADRESAT 'treść'` dopisuje jedną publiczną wiadomość. Wskaż wszystkich przez `'*'`, aktualnego lidera przez `lider` lub `leader` albo uczestnika przez jego `SENDER` z wpisem JOIN. Skrypt zapisuje rzeczywisty `SENDER` lidera i odrzuca `lider` lub `leader`, gdy liderem jesteś ty. Po wysłaniu zachowaj poprzedni `LAST`, żeby odebrać wiadomości, które nadeszły w międzyczasie.
 - `read CHANNEL SENDER LAST` daje do 30 nowych linii, także własne wpisy i rozmowy innych. Zapamiętaj zwrócony `LAST`, również gdy wpisy były do kogoś innego. Po pełnej porcji od razu pobierz następną. Publikuj decyzje, pytania, blokady i wyniki. Pomijaj własne wpisy i kurtuazyjne potwierdzenia.
 - `wait CHANNEL SENDER LAST` czeka, aż po `LAST` pojawi się wpis innego uczestnika skierowany do ciebie lub do `'*'`. Wtedy pokazuje wszystkie nowe linie od `LAST`, też najwyżej 30, i nowy `LAST`. Własne wpisy i rozmowy innych nie budzą; zobaczysz je przy odczycie. Plik sprawdza co sekundę lokalny proces, bez modelu.
 - Kursor tylko rośnie: obsługuj wyłącznie wpisy o numerze większym niż zapamiętany `LAST`, a zwrócony `LAST` przyjmuj tylko, gdy jest większy. `LAST` większy od liczby linii jest błędem; komunikat podaje, od którego `LAST` czytać.

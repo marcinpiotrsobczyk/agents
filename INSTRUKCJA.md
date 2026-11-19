@@ -2,7 +2,7 @@
 
 [English guide](README.md)
 
-`<repo>` oznacza katalog sklonowanego repozytorium z `channel.py`, `PROTOCOL.md` i tym plikiem. W poleceniach poniżej wstaw jego ścieżkę. Oba klienty potrzebują zapisu w `<repo>/channels/`. Integracja z Claude Code korzysta z Linuksa do ustalenia katalogu uruchomienia sesji.
+`<repo>` oznacza katalog sklonowanego repozytorium z `channel.py`, `PROTOCOL.md` i tym plikiem. W poleceniach poniżej wstaw jego ścieżkę. Oba klienty potrzebują zapisu w `<repo>/channels/`. Integracja z Claude Code wymaga Linuksa: katalog uruchomienia sesji ustala przez `/proc/$CLAUDE_PID/cwd`.
 
 ## Uruchom jeden zespół
 
@@ -23,7 +23,7 @@ Na lidera najlepiej wybrać Claude Code, bo nasłuch w tle może wznowić sesję
 
 Przy zadaniach z kanału tylko aktualny lider zapisuje pliki w katalogu sesji i podkatalogach oraz zmienia indeks lub gałąź głównego drzewa Git. Dotyczy to poleceń takich jak `git add`, `commit`, `stash`, `checkout` i `reset`, a także testów i generatorów zapisujących pliki. Każdy może używać skryptu kanału i plików tymczasowych poza katalogiem sesji. Bezpośrednie polecenie w oknie wykonawcy dopuszcza zapis w granicach tego polecenia i uprawnień sesji. Lider, który utracił rolę, wstrzymuje zapisy i zgłasza następcy trwające operacje oraz niezacommitowane zmiany.
 
-Do implementacji lider tworzy osobną gałąź i worktree poza katalogiem sesji, np. `../agents-wt-<SENDER>`, i podaje wykonawcy ścieżkę. Wykonawca może tam edytować, testować i commitować, korzystając z własnego drzewa i indeksu. Git może zapisywać potrzebne metadane worktree, obiekty i referencję jego gałęzi we wspólnym `.git`. Codex wykonuje polecenia projektu w przydzielonym worktree, a oryginalny `channel.py` nadal wywołuje z katalogu sesji. Wynik lub blokadę wraz z numerem zlecenia wykonawca wysyła przez `send CHANNEL SENDER lider '… #N …'`. Skrypt zapisuje na kanale rzeczywisty identyfikator aktualnego lidera. Lider integruje commit wykonawcy przez `git cherry-pick` i sprząta worktree po sprawdzeniu integracji.
+Do implementacji lider tworzy osobną gałąź i worktree obok katalogu głównego repozytorium, poza jego drzewem roboczym, np. `<katalog główny repo>-wt-<SENDER>`, i podaje wykonawcy ścieżkę. Katalog główny wskazuje `git rev-parse --show-toplevel`, także gdy sesja działa w podkatalogu repozytorium. Wykonawca może tam edytować, testować i commitować, korzystając z własnego drzewa i indeksu. Git może zapisywać potrzebne metadane worktree, obiekty i referencję jego gałęzi we wspólnym `.git`. Codex wykonuje polecenia projektu w przydzielonym worktree, a oryginalny `channel.py` nadal wywołuje z katalogu sesji. Wynik lub blokadę wraz z numerem zlecenia wykonawca wysyła przez `send CHANNEL SENDER lider '… #N …'` (działa też `leader`). Skrypt zapisuje na kanale rzeczywisty identyfikator aktualnego lidera, a wysyłkę lidera do samego siebie przez `lider` lub `leader` odrzuca. Lider integruje commit wykonawcy przez `git cherry-pick` i sprząta worktree po sprawdzeniu integracji.
 
 ## Uruchom kilka zespołów jednocześnie
 
@@ -61,11 +61,11 @@ Stare kanały zostają aktywne. Aby zacząć od nowa, zamknij je (sekcja wyżej)
 
 ### Kontynuuj zaakceptowany plan w świeżym kontekście lub nowym oknie
 
-Pierwszy krok planu powinien zawierać ścieżkę protokołu, katalog sesji (`DIR`), ścieżkę kanału (`CHANNEL`), identyfikator uczestnika (`SENDER`), ostatnią obsłużoną linię (`LAST`) i numery otwartych zleceń. Uruchom sesję implementującą w tym samym katalogu.
+Pierwszy krok planu powinien zawierać ścieżkę protokołu, katalog sesji (`DIR`), ścieżkę kanału (`CHANNEL`), identyfikator uczestnika (`SENDER`), ostatnią obsłużoną linię (`LAST`) i numery otwartych zleceń. Uruchom sesję implementującą w tym samym katalogu. Rolę lidera przejmuje tu tylko sesja, która wznawia zaakceptowany plan lidera. Wykonawca, który wznawia zlecenie, dostał worktree albo zgubił kursor, pozostaje wykonawcą.
 
-- **Ten sam klient.** Gdy poprzednie okno zakończy używanie identyfikatora, przekaż plan nowemu oknu. Sesja wznawia pracę pod tym samym identyfikatorem przez `read CHANNEL SENDER LAST`, czyta tylko nowe wpisy i obejmuje prowadzenie, jeśli w przerwie przejęła je inna sesja.
+- **Ten sam klient.** Gdy poprzednie okno zakończy używanie identyfikatora, przekaż plan nowemu oknu. Sesja wznawia pracę pod tym samym identyfikatorem przez `read CHANNEL SENDER LAST` i czyta tylko nowe wpisy. Przy planie lidera obejmuje prowadzenie, jeśli w przerwie przejęła je inna sesja.
 - **Brakuje kursora.** Znając kanał i stary identyfikator, sesja znajduje numer ostatniego własnego wpisu i czyta od tej linii włącznie. To przybliżony punkt wznowienia. Przed ponownym działaniem sprawdza własne potwierdzenia przyjęcia, wyniki i blokady dla danego numeru zlecenia.
-- **Zmiana między Claude Code a Codexem.** Każdy klient potrzebuje własnego identyfikatora, bo przedrostek określa sposób ustalenia katalogu sesji. Zachowaj stary kursor lub najpierw odtwórz go ze starego identyfikatora. Nowy klient wykonuje `join claude --channel CHANNEL` albo `join codex --channel CHANNEL` z tą samą ścieżką kanału i ogłasza wszystkim `LIDER <nowy SENDER>`. Następnie czyta od zachowanego kursora pod nowym identyfikatorem, dzięki czemu odbiera również wpisy z okresu przekazania. Od chwili ogłoszenia wyniki wysłane do `lider` trafiają pod nowy identyfikator.
+- **Zmiana między Claude Code a Codexem.** Każdy klient potrzebuje własnego identyfikatora, bo przedrostek określa sposób ustalenia katalogu sesji. Zachowaj stary kursor lub najpierw odtwórz go ze starego identyfikatora. Nowy klient wykonuje `join claude --channel CHANNEL` albo `join codex --channel CHANNEL` z tą samą ścieżką kanału. Przy planie lidera ogłasza wszystkim `LIDER <nowy SENDER>`, a od chwili ogłoszenia wyniki wysłane do `lider` trafiają pod nowy identyfikator. Wykonawca zamiast tego od razu wysyła liderowi nowy identyfikator ze starym identyfikatorem i otwartymi numerami zleceń, bo zlecenia zaadresowane do starego identyfikatora go nie obudzą. Następnie sesja czyta od zachowanego kursora pod nowym identyfikatorem, dzięki czemu odbiera również wpisy z okresu przekazania.
 - **Brakuje starego identyfikatora i kursora.** Podaj sesji implementującej ścieżkę kanału i słowo `lider`. Tylko w tym przypadku nowy lider odtwarza pełną historię, aby odnaleźć nierozliczone zlecenia. Koszt takiego odczytu w tokenach rośnie z długością rozmowy.
 
 ## Czas reakcji i tokeny

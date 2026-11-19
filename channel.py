@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent / "channels"
 WEEK = 7 * 86400
 BATCH = 30
 SENDER = re.compile(r"(claude|codex)-[0-9a-f]{12}")
+LEADER = ("lider", "leader")
 CLOSED = "Channel is closed or missing. Report this to the user."
 
 
@@ -31,8 +32,10 @@ def sender_id(value):
 
 
 def recipient_id(value):
-    if value not in ("*", "lider") and not SENDER.fullmatch(value):
-        raise argparse.ArgumentTypeError("Use '*', 'lider', or the SENDER of a participant that joined the channel.")
+    if value != "*" and value not in LEADER and not SENDER.fullmatch(value):
+        raise argparse.ArgumentTypeError(
+            "Use '*', 'lider' or 'leader', or the SENDER of a participant that joined the channel."
+        )
     return value
 
 
@@ -183,8 +186,15 @@ def operate(args):
         if not path.is_file():
             raise SystemExit(CLOSED)
         if args.action == "send":
-            recipient = current_leader(path) if args.recipient == "lider" else args.recipient
-            if args.recipient != "*" and not joined(path, recipient):
+            recipient = args.recipient
+            if recipient in LEADER:
+                recipient = current_leader(path)
+                if recipient == args.sender:
+                    raise SystemExit(
+                        "You are the current leader; a message to the leader would wake no one."
+                        " Use '*' or a participant's SENDER. Nothing was written."
+                    )
+            if recipient != "*" and not joined(path, recipient):
                 raise SystemExit(f"{recipient} has not joined this channel; nothing was written.")
             append(path, args.sender, recipient, args.message)
         elif args.action == "read":
@@ -210,7 +220,7 @@ for action in ["send", "read", "wait", "close"]:
         p.add_argument("sender", metavar="SENDER", type=sender_id)
     if action == "send":
         p.add_argument("recipient", metavar="RECIPIENT", type=recipient_id,
-                       help="'*' for everyone, 'lider' for the current leader, or a participant's SENDER")
+                       help="'*' for everyone, 'lider' or 'leader' for the current leader, or a participant's SENDER")
         p.add_argument("message", metavar="MESSAGE")
     if action in ("read", "wait"):
         p.add_argument("last", metavar="LAST", type=int)

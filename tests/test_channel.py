@@ -43,17 +43,32 @@ class ChannelTests(unittest.TestCase):
 
     def test_default_and_existing_recipient_forms(self):
         self.send(self.worker, "lider", "result #3")
+        self.send(self.worker, "leader", "result #4")
         self.send(self.worker, self.first, "direct")
         self.send(self.first, "*", "broadcast")
-        self.assertEqual([row[2:] for row in self.records()[-3:]],
-                         [[self.first, "result #3"], [self.first, "direct"], ["*", "broadcast"]])
+        self.assertEqual([row[2:] for row in self.records()[-4:]],
+                         [[self.first, "result #3"], [self.first, "result #4"],
+                          [self.first, "direct"], ["*", "broadcast"]])
 
         before = self.channel.read_bytes()
-        for invalid in ("codex-ffffffffffff", "leader"):
+        for invalid in ("codex-ffffffffffff", "Lider", "boss"):
             with self.subTest(invalid=invalid):
                 result = self.cli("send", self.channel, self.worker, invalid, "invalid", check=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.channel.read_bytes(), before)
+
+    def test_leader_cannot_address_itself_by_alias(self):
+        before = self.channel.read_bytes()
+        for alias in ("lider", "leader"):
+            with self.subTest(alias=alias):
+                result = self.cli("send", self.channel, self.first, alias, "to myself", check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("current leader", result.stderr)
+                self.assertEqual(self.channel.read_bytes(), before)
+        self.send(self.first, self.first, "explicit self")
+        self.send(self.first, "*", "broadcast")
+        self.assertEqual([row[2:] for row in self.records()[-2:]],
+                         [[self.first, "explicit self"], ["*", "broadcast"]])
 
     def test_last_public_self_declaration_and_wait(self):
         self.send(self.worker, "*", f"LIDER {self.worker}")
