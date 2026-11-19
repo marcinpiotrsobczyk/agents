@@ -19,6 +19,8 @@ Domyślnym liderem nowego kanału jest pierwsza sesja, która do niego dołączy
 awk -F '\t' 'NR == 2 {id=$2} $3 == "*" && $4 == "LIDER " $2 {id=$2} END {print id}' "$CHANNEL"
 ```
 
+Sesja w trybie planowania (Claude Code lub Codex) dołącza jako lider; jeśli kanał ma już innego lidera, od razu ogłasza `LIDER <swój SENDER>`. Tryb planowania nie zabrania wywołań `channel.py`: zapisują one tylko plik kanału, nie projekt. Do akceptacji planu lider zleca wyłącznie zadania bez zmian w projekcie, np. analizy i przeglądy. Wpisz `CHANNEL`, `SENDER` i `LAST` do planu, bo akceptacja planu z wyczyszczeniem kontekstu je usuwa. Po wyjściu z trybu planowania nie dołączaj ponownie: nowy `join` nadaje nowy `SENDER`, który nie jest liderem, a odpowiedzi wykonawców adresowane do starego go nie budzą.
+
 Polecenie, które użytkownik wpisał w oknie sesji, ma pierwszeństwo przed przydziałem z kanału.
 
 - Lider w ramach celu użytkownika sam wybiera zadania, wykonawców i kolejność. Wyślij konkretne zlecenie do identyfikatora jednego wykonawcy. Gdy zależysz od wyniku, słuchaj kanału. Sam wpis JOIN może pochodzić z poprzedniej sesji, więc za podjęcie zadania uznaj odpowiedź wykonawcy.
