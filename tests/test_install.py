@@ -26,7 +26,7 @@ class Sandbox(unittest.TestCase):
         self.home = self.base / "home"
         self.home.mkdir()
         self.env = {key: value for key, value in os.environ.items()
-                    if key not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "CLAUDE_PID")}
+                    if key not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "CLAUDE_PID", "CHANNEL_INSTALL_EXTRA_ROOTS")}
         self.env.update(HOME=str(self.home), CHANNEL_INSTALL_TEST_HOME=str(self.home))
 
     def install(self, *args, check=True):
@@ -69,19 +69,40 @@ class Sandbox(unittest.TestCase):
 
 
 class InstallTests(Sandbox):
-    def test_automatic_mode_links_marked_profiles_only(self):
+    def test_automatic_mode_uses_defaults_without_searching_home(self):
         main = self.profile(".claude", ".credentials.json")
-        other = self.profile("fs/.claude", "history.jsonl")
+        other = self.profile("profiles/.claude", "history.jsonl")
         deepest = self.profile("x/y/.claude", "history.jsonl")
         codex = self.profile(".codex")
         project = self.profile("work/project/.claude")
         too_deep = self.profile("a/b/c/.claude", ".credentials.json")
         result = self.install()
-        for root in (main, other, deepest, codex):
+        for root in (main, codex):
             self.assertLinked(root)
-        for root in (project, too_deep):
+        for root in (other, deepest, project, too_deep):
             self.assertFalse(os.path.lexists(root / "skills"))
-        self.assertEqual(len(self.created(result.stdout)), 4)
+        self.assertEqual(len(self.created(result.stdout)), 2)
+
+    def test_extra_roots_support_multiple_paths_and_spaces_without_markers(self):
+        main = self.profile(".claude", "history.jsonl")
+        extra = self.profile("profiles/custom")
+        other = self.profile("another profile")
+        self.env["CHANNEL_INSTALL_EXTRA_ROOTS"] = os.pathsep.join(("", str(extra), "", str(other), ""))
+        result = self.install()
+        for root in (main, extra, other):
+            self.assertLinked(root)
+        self.assertEqual(len(self.created(result.stdout)), 3)
+        self.assertFalse(os.path.lexists(self.base / "skills"))
+
+    def test_missing_extra_root_prevents_all_writes(self):
+        self.profile(".codex")
+        self.env["CHANNEL_INSTALL_EXTRA_ROOTS"] = str(self.home / "missing")
+        before = self.snapshot()
+        result = self.install(check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("conflict (extra):", result.stdout)
+        self.assertIn("Nothing was written", result.stderr)
+        self.assertEqual(self.snapshot(), before)
 
     def test_environment_roots_need_no_marker(self):
         default_codex = self.profile(".codex")
@@ -97,14 +118,16 @@ class InstallTests(Sandbox):
         marked = self.profile(".claude", ".credentials.json")
         default_codex = self.profile(".codex")
         configured = self.profile("configured", "history.jsonl")
+        extra = self.profile("extra")
         self.env.update(CLAUDE_CONFIG_DIR=str(configured), CODEX_HOME=str(configured))
+        self.env["CHANNEL_INSTALL_EXTRA_ROOTS"] = str(extra)
         for option in ("--claude", "--codex"):
             with self.subTest(option=option):
                 clean = self.profile(f"clean{option}")
                 result = self.install(option, clean)
                 self.assertLinked(clean)
                 self.assertEqual(len(self.created(result.stdout)), 1)
-        for root in (marked, default_codex, configured):
+        for root in (marked, default_codex, configured, extra):
             self.assertFalse(os.path.lexists(root / "skills"))
 
     def test_conflicts_write_nothing(self):
@@ -161,9 +184,10 @@ class InstallTests(Sandbox):
         self.assertEqual(os.lstat(link).st_ino, inode)
         self.assertEqual(self.snapshot(), before)
 
-    def test_same_root_from_two_sources_links_once(self):
+    def test_same_root_from_multiple_sources_links_once(self):
         root = self.profile(".claude", "history.jsonl")
         self.env["CLAUDE_CONFIG_DIR"] = str(root)
+        self.env["CHANNEL_INSTALL_EXTRA_ROOTS"] = os.pathsep.join((str(root), str(root)))
         self.assertEqual(len(self.created(self.install().stdout)), 1)
         self.assertLinked(root)
 
@@ -176,9 +200,12 @@ class InstallTests(Sandbox):
         self.assertEqual(self.snapshot(), before)
 
     def test_no_profiles_found(self):
+        root = self.profile(".claude")
+        self.env["CHANNEL_INSTALL_EXTRA_ROOTS"] = os.pathsep
         result = self.install(check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("--claude ROOT or --codex ROOT", result.stderr)
+        self.assertFalse(os.path.lexists(root / "skills"))
 
 
 class SkillTests(Sandbox):

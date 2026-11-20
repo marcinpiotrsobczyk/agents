@@ -6,10 +6,23 @@ In the examples, replace `<repo>` with the path to the shared clone containing `
 
 Run `python3 <repo>/install.py` once. It links `skills/channel` in each Claude Code and Codex configuration directory to `<repo>/skill`:
 
-- Claude Code: `$CLAUDE_CONFIG_DIR` when it is set, and every `.claude` directory up to three levels below your home directory that holds `.credentials.json` or `history.jsonl`. It skips `.claude` directories without either file, such as the settings directories of projects.
+- Claude Code: `$CLAUDE_CONFIG_DIR` when it is set, and `~/.claude` if it holds `.credentials.json` or `history.jsonl`.
 - Codex: `$CODEX_HOME`, or `~/.codex` when it exists. Codex also reads `~/.agents/skills`; the installer leaves that directory alone, so the skill is listed once.
 
-`python3 <repo>/install.py --dry-run` shows the links it would create and any conflicts. To choose the directories yourself, pass `--claude ROOT` or `--codex ROOT`, repeated as needed. The installer then detects nothing else, and any existing directory works, even a fresh profile without a login or history file. If `skills/channel` already holds anything other than a link to this skill, the installer writes nothing anywhere, lists the conflict and exits with an error; move the old entry away yourself. Running it again changes nothing.
+To install only in specific profiles, pass `--claude ROOT` or `--codex ROOT`. You can combine the options or repeat either one. For example, from the repository directory:
+
+```sh
+./install.py --claude /profiles/claude --codex /profiles/codex
+```
+
+To include extra profiles alongside the defaults, set `CHANNEL_INSTALL_EXTRA_ROOTS` to existing Claude Code or Codex directories separated by a colon, then run the installer without profile flags. You can keep the export in your shell configuration.
+
+```sh
+export CHANNEL_INSTALL_EXTRA_ROOTS="/profiles/claude:/profiles/codex"
+./install.py
+```
+
+Replace the example paths with your profile directories. Add `--dry-run` to either command to preview the links and any conflicts. If `skills/channel` already holds anything other than a link to this skill, the installer writes nothing anywhere, lists the conflict and exits with an error; move the old entry away yourself. Running it again changes nothing.
 
 Agents start the skill only when you invoke it:
 

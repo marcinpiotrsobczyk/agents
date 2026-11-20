@@ -9,7 +9,7 @@ import sys
 SKILL = Path(__file__).resolve().parent / "skill"
 NAME = "channel"
 MARKERS = (".credentials.json", "history.jsonl")
-DEPTH = 3
+EXTRA_ROOTS = "CHANNEL_INSTALL_EXTRA_ROOTS"
 # Tests only: a stand-in for the home directory from the password database.
 TEST_HOME = "CHANNEL_INSTALL_TEST_HOME"
 
@@ -23,38 +23,18 @@ def env_root(name):
     return Path(value) if value else None
 
 
-def marked_claude_dirs(home):
-    """Yield each .claude directory at most DEPTH levels below home that holds a login or history file."""
-    level = [home]
-    for _ in range(DEPTH):
-        below = []
-        for parent in level:
-            try:
-                with os.scandir(parent) as scan:
-                    entries = sorted(scan, key=lambda entry: entry.name)
-            except OSError:
-                continue
-            for entry in entries:
-                try:
-                    if entry.name == ".claude":
-                        if any(os.path.isfile(os.path.join(entry.path, marker)) for marker in MARKERS):
-                            yield Path(entry.path)
-                    elif entry.is_dir(follow_symlinks=False):
-                        below.append(entry.path)
-                except OSError:
-                    continue
-        level = below
-
-
 def roots(args):
     if args.claude or args.codex:
         return [("claude", root) for root in args.claude] + [("codex", root) for root in args.codex]
     home = real_home()
     found = [("claude", root) for root in [env_root("CLAUDE_CONFIG_DIR")] if root]
-    found += [("claude", root) for root in marked_claude_dirs(home)]
+    default_claude = home / ".claude"
+    if any((default_claude / marker).is_file() for marker in MARKERS):
+        found.append(("claude", default_claude))
     codex = env_root("CODEX_HOME")
     if codex or (home / ".codex").is_dir():
         found.append(("codex", codex or home / ".codex"))
+    found += [("extra", Path(value)) for value in os.environ.get(EXTRA_ROOTS, "").split(os.pathsep) if value]
     return found
 
 
@@ -90,7 +70,14 @@ def preflight(targets):
 
 def main():
     parser = argparse.ArgumentParser(
-        description=f"Link ROOT/skills/{NAME} to {SKILL}. Without --claude or --codex, find the roots automatically.")
+        description=f"Install the channel skill at ROOT/skills/{NAME}.\n"
+                    "Pass --claude or --codex to install only in the directories you list.\n"
+                    "With neither option, the installer uses the default profiles and any extra\n"
+                    f"Claude Code or Codex directories in {EXTRA_ROOTS} (separated by {os.pathsep!r}).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=("Examples\n"
+                "  ./install.py --claude /profiles/claude --codex /profiles/codex\n"
+                f"  {EXTRA_ROOTS}=/profiles/claude{os.pathsep}/profiles/codex ./install.py"))
     parser.add_argument("--dry-run", action="store_true", help="show the planned links and conflicts, write nothing")
     parser.add_argument("--claude", metavar="ROOT", action="append", default=[],
                         help="a Claude Code configuration directory; repeatable")
