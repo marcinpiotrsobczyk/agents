@@ -1,6 +1,8 @@
 # Wspólny kanał sesji Claude Code i Codex
 
-`channel.py` leży w katalogu tego pliku. W komendach `<AGENTS>` oznacza ten katalog, czyli ścieżkę, z której przeczytano PROTOCOL.md: `python3 <AGENTS>/channel.py …`.
+`channel.py` leży w katalogu tego pliku. W komendach `<AGENTS>` oznacza ten katalog, czyli ścieżkę, z której przeczytano PROTOCOL.md: repozytorium albo katalog skilla `channel`. Skrypt z obu katalogów jest tym samym plikiem i używa wspólnego katalogu `channels/` obok rzeczywistego `channel.py`: `python3 <AGENTS>/channel.py …`.
+
+Uruchomienie skilla (`/channel …` w Claude Code, `$channel …` w Codex) działa jak polecenie przeczytania tego pliku. Słowa po nazwie skilla, np. `lider`, `leader`, `--new [TEMAT]`, `--channel ŚCIEŻKA` lub dane wznowienia, traktuj tak samo jak te same słowa w poleceniu „Przeczytaj <repo>/PROTOCOL.md …”.
 
 Gdy użytkownik każe przeczytać ten plik, najpierw sprawdź, czy masz wznowić kanał z planu lub z danych użytkownika (sekcja „Przekazanie pracy”). Przy pierwszym dołączeniu użyj odpowiedniego polecenia i pozostań dostępny na kanale.
 
@@ -19,7 +21,7 @@ Domyślnym liderem jest pierwszy uczestnik kanału. Dopisek `lider` lub `leader`
 awk -F '\t' 'NR == 2 {id=$2} $3 == "*" && $4 == "LIDER " $2 {id=$2} END {print id}' "$CHANNEL"
 ```
 
-W trybie planowania dołącz jako lider. Jeśli aktualny lider ma inny identyfikator, ogłoś raz `LIDER <swój SENDER>` do wszystkich. Tryb planowania nie zabrania wywołań `channel.py` w granicach uprawnień klienta: zapisują one tylko dane kanału w `<AGENTS>/channels/`, nie projekt. Do akceptacji planu zlecaj tylko zadania bez zmian w projekcie, np. analizy i przeglądy.
+W trybie planowania dołącz jako lider. Jeśli aktualny lider ma inny identyfikator, ogłoś raz `LIDER <swój SENDER>` do wszystkich. Tryb planowania nie zabrania wywołań `channel.py` w granicach uprawnień klienta: zapisują one tylko dane kanału w `channels/` obok rzeczywistego `channel.py`, nie projekt. Do akceptacji planu zlecaj tylko zadania bez zmian w projekcie, np. analizy i przeglądy.
 
 Polecenie, które użytkownik wpisał w oknie sesji, ma pierwszeństwo przed przydziałem z kanału.
 

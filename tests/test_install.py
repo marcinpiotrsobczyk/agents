@@ -1,0 +1,227 @@
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+class Sandbox(unittest.TestCase):
+    """A copy of the repository and a stand-in home; nothing touches the real profiles or channels."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name).resolve()
+        self.repo = self.base / "repo"
+        self.repo.mkdir()
+        for name in ("install.py", "channel.py", "PROTOCOL.md"):
+            shutil.copyfile(REPO / name, self.repo / name)
+        shutil.copytree(REPO / "skill", self.repo / "skill", symlinks=True)
+        self.skill = self.repo / "skill"
+        self.home = self.base / "home"
+        self.home.mkdir()
+        self.env = {key: value for key, value in os.environ.items()
+                    if key not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "CLAUDE_PID")}
+        self.env.update(HOME=str(self.home), CHANNEL_INSTALL_TEST_HOME=str(self.home))
+
+    def install(self, *args, check=True):
+        result = subprocess.run([sys.executable, self.repo / "install.py", *map(str, args)],
+                                cwd=self.base, env=self.env, capture_output=True, text=True, timeout=10)
+        if check:
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result
+
+    def profile(self, path, *markers):
+        root = self.home / path
+        root.mkdir(parents=True)
+        for marker in markers:
+            (root / marker).touch()
+        return root
+
+    def snapshot(self):
+        """Every path under the stand-in home, with symlink targets and file contents."""
+        entries = []
+        for top, dirs, files in os.walk(self.home):
+            for name in dirs + files:
+                path = Path(top) / name
+                if path.is_symlink():
+                    state = os.readlink(path)
+                elif path.is_file():
+                    state = path.read_bytes()
+                else:
+                    state = None
+                entries.append((str(path), state))
+        return sorted(entries)
+
+    def assertLinked(self, root):
+        link = root / "skills" / "channel"
+        self.assertTrue(link.is_symlink(), link)
+        self.assertEqual(link.resolve(), self.skill)
+        self.assertTrue((link / "SKILL.md").is_file())
+
+    def created(self, output):
+        return [line for line in output.splitlines() if line.startswith("linked (")]
+
+
+class InstallTests(Sandbox):
+    def test_automatic_mode_links_marked_profiles_only(self):
+        main = self.profile(".claude", ".credentials.json")
+        other = self.profile("fs/.claude", "history.jsonl")
+        deepest = self.profile("x/y/.claude", "history.jsonl")
+        codex = self.profile(".codex")
+        project = self.profile("work/project/.claude")
+        too_deep = self.profile("a/b/c/.claude", ".credentials.json")
+        result = self.install()
+        for root in (main, other, deepest, codex):
+            self.assertLinked(root)
+        for root in (project, too_deep):
+            self.assertFalse(os.path.lexists(root / "skills"))
+        self.assertEqual(len(self.created(result.stdout)), 4)
+
+    def test_environment_roots_need_no_marker(self):
+        default_codex = self.profile(".codex")
+        claude = self.profile("custom-claude")
+        codex = self.profile("custom-codex")
+        self.env.update(CLAUDE_CONFIG_DIR=str(claude), CODEX_HOME=str(codex))
+        self.install()
+        self.assertLinked(claude)
+        self.assertLinked(codex)
+        self.assertFalse(os.path.lexists(default_codex / "skills"))
+
+    def test_explicit_roots_disable_autodetection(self):
+        marked = self.profile(".claude", ".credentials.json")
+        default_codex = self.profile(".codex")
+        configured = self.profile("configured", "history.jsonl")
+        self.env.update(CLAUDE_CONFIG_DIR=str(configured), CODEX_HOME=str(configured))
+        for option in ("--claude", "--codex"):
+            with self.subTest(option=option):
+                clean = self.profile(f"clean{option}")
+                result = self.install(option, clean)
+                self.assertLinked(clean)
+                self.assertEqual(len(self.created(result.stdout)), 1)
+        for root in (marked, default_codex, configured):
+            self.assertFalse(os.path.lexists(root / "skills"))
+
+    def test_conflicts_write_nothing(self):
+        def install_from_files(link):
+            link.mkdir()
+            (link / "SKILL.md").write_text("old install\n")
+            (link / "notes.txt").write_text("someone else's file\n")
+
+        cases = {
+            "directory": lambda link: link.mkdir(),
+            "file-install": install_from_files,
+            "foreign-symlink": lambda link: link.symlink_to(self.base, target_is_directory=True),
+            "broken-symlink": lambda link: link.symlink_to(self.base / "missing"),
+            "file": lambda link: link.write_text("x\n"),
+        }
+        for name, make in cases.items():
+            with self.subTest(name=name):
+                clean = self.profile(f"{name}/clean")
+                taken = self.profile(f"{name}/taken")
+                (taken / "skills").mkdir()
+                make(taken / "skills" / "channel")
+                before = self.snapshot()
+                for extra in ((), ("--dry-run",)):
+                    # The clean root comes first, so a write before the conflict check would show up.
+                    result = self.install("--claude", clean, "--codex", taken, *extra, check=False)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"conflict (codex): {taken / 'skills' / 'channel'} is ", result.stdout)
+                    self.assertIn("Nothing was written", result.stderr)
+                    self.assertEqual(self.snapshot(), before)
+
+    def test_unusable_roots_write_nothing(self):
+        clean = self.profile("clean")
+        blocked = self.profile("blocked")
+        (blocked / "skills").write_text("x\n")
+        missing = self.home / "missing"
+        for root, reported, problem in ((blocked, blocked / "skills", "a file, not a directory"),
+                                        (missing, missing, "not an existing directory")):
+            with self.subTest(root=root):
+                before = self.snapshot()
+                result = self.install("--claude", clean, "--claude", root, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"conflict (claude): {reported} is {problem}", result.stdout)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_second_run_is_a_noop(self):
+        root = self.profile(".claude", "history.jsonl")
+        self.install()
+        link = root / "skills" / "channel"
+        inode = os.lstat(link).st_ino
+        before = self.snapshot()
+        result = self.install()
+        self.assertEqual(self.created(result.stdout), [])
+        self.assertIn(f"already linked (claude): {link}", result.stdout)
+        self.assertEqual(os.lstat(link).st_ino, inode)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_same_root_from_two_sources_links_once(self):
+        root = self.profile(".claude", "history.jsonl")
+        self.env["CLAUDE_CONFIG_DIR"] = str(root)
+        self.assertEqual(len(self.created(self.install().stdout)), 1)
+        self.assertLinked(root)
+
+    def test_dry_run_lists_plan_and_writes_nothing(self):
+        root = self.profile(".claude", "history.jsonl")
+        before = self.snapshot()
+        result = self.install("--dry-run")
+        self.assertIn(f"would link (claude): {root / 'skills' / 'channel'} -> {self.skill}", result.stdout)
+        self.assertEqual(self.created(result.stdout), [])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_no_profiles_found(self):
+        result = self.install(check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--claude ROOT or --codex ROOT", result.stderr)
+
+
+class SkillTests(Sandbox):
+    def test_repository_skill_layout(self):
+        skill = REPO / "skill"
+        manifest = skill / "SKILL.md"
+        self.assertFalse(manifest.is_symlink())
+        text = manifest.read_text()
+        self.assertTrue(text.startswith("---\n"))
+        front = text.split("---\n")[1]
+        self.assertIn("name: channel\n", front)
+        self.assertIn("disable-model-invocation: true\n", front)
+        self.assertRegex(front, r"(?m)^description: \S")
+        for name in ("PROTOCOL.md", "channel.py"):
+            self.assertEqual(os.readlink(skill / name), f"../{name}")
+            self.assertEqual((skill / name).resolve(), REPO / name)
+        self.assertIn("allow_implicit_invocation: false", (skill / "agents" / "openai.yaml").read_text())
+
+    def join(self, script, agent, cwd, *args, **env):
+        result = subprocess.run([sys.executable, script, "join", agent, *args], cwd=cwd,
+                                env={**self.env, **env}, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return dict(line.split("=", 1) for line in result.stdout.splitlines()
+                    if line.startswith(("CHANNEL=", "SENDER=")))
+
+    @unittest.skipUnless(Path("/proc/self/cwd").exists(), "Claude session lookup requires Linux")
+    def test_clients_share_one_channel_through_their_links(self):
+        claude = self.profile(".claude", ".credentials.json")
+        codex = self.profile(".codex")
+        self.install()
+        session = self.base / "session"
+        session.mkdir()
+        first = self.join(codex / "skills" / "channel" / "channel.py", "codex", session, "--new", "test")
+        # Give the Claude CLI a live process whose startup directory is the session directory.
+        with subprocess.Popen([sys.executable, "-c", "input()"], cwd=session, stdin=subprocess.PIPE) as process:
+            try:
+                second = self.join(claude / "skills" / "channel" / "channel.py", "claude", self.base,
+                                   CLAUDE_PID=str(process.pid))
+            finally:
+                process.terminate()
+        third = self.join(self.skill / "channel.py", "codex", session)
+        self.assertEqual(first["CHANNEL"], second["CHANNEL"])
+        self.assertEqual(first["CHANNEL"], third["CHANNEL"])
+        self.assertEqual(Path(first["CHANNEL"]).parent.parent, self.repo / "channels")
+        for stray in (self.skill / "channels", session / "channels"):
+            self.assertFalse(os.path.lexists(stray), stray)

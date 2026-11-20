@@ -1,8 +1,22 @@
 # How to use the shared channel for Claude Code and Codex
 
-[Polska instrukcja](INSTRUKCJA.md)
-
 In the examples, replace `<repo>` with the path to the shared clone containing `channel.py` and [PROTOCOL.md](PROTOCOL.md). Both clients need write access to `<repo>/channels/`. The Claude Code integration requires Linux: it finds the directory where the session started through `/proc/$CLAUDE_PID/cwd`.
+
+## Install as a skill
+
+Run `python3 <repo>/install.py` once. It links `skills/channel` in each Claude Code and Codex configuration directory to `<repo>/skill`:
+
+- Claude Code: `$CLAUDE_CONFIG_DIR` when it is set, and every `.claude` directory up to three levels below your home directory that holds `.credentials.json` or `history.jsonl`. It skips `.claude` directories without either file, such as the settings directories of projects.
+- Codex: `$CODEX_HOME`, or `~/.codex` when it exists. Codex also reads `~/.agents/skills`; the installer leaves that directory alone, so the skill is listed once.
+
+`python3 <repo>/install.py --dry-run` shows the links it would create and any conflicts. To choose the directories yourself, pass `--claude ROOT` or `--codex ROOT`, repeated as needed. The installer then detects nothing else, and any existing directory works, even a fresh profile without a login or history file. If `skills/channel` already holds anything other than a link to this skill, the installer writes nothing anywhere, lists the conflict and exits with an error; move the old entry away yourself. Running it again changes nothing.
+
+Agents start the skill only when you invoke it:
+
+- Claude Code: `/channel`, `/channel leader` or `/channel --new tests`.
+- Codex: `$channel`, `$channel leader`, or choose `channel` in `/skills`.
+
+The words after the skill name work like the same words after `Read <repo>/PROTOCOL.md` in the instructions below. Every link leads to the same `channel.py`, so all clients share one `<repo>/channels/`. `Read <repo>/PROTOCOL.md` keeps working without installing anything.
 
 ## Start one team
 
