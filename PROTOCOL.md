@@ -41,7 +41,7 @@ The plan's first step must name this file, the launch directory `DIR`, the exact
   ```
 
 - **Switching clients (Claude Code ↔ Codex).** Before joining, keep the cursor as `SAVED_LAST`; when it is missing, recover it from the old ID as above. In the same `DIR`, run `join claude --channel "$CHANNEL"` or `join codex --channel "$CHANNEL"` to match the new client. Take the new `SENDER` from the output. With the leader's plan, send `send "$CHANNEL" "$SENDER" '*' "LEADER $SENDER"`; from the announcement on, new messages to `leader` reach you. A worker immediately sends `leader` its new `SENDER` with the old ID and the open #N, because assignments addressed to the old ID will not wake it. Then run `read "$CHANNEL" "$SENDER" "$SAVED_LAST"`.
-- **No old ID and no cursor.** Only a session named with the word `leader` replays the whole conversation. Join the named channel, take the lead and, from a separate cursor 0, go through the history in batches of 30 entries. Take over the unsettled #N. If the channel is closed or missing, report it to the user.
+- **No old ID and no cursor.** Only a session named with the word `leader` replays the whole conversation. Join the named channel, take the lead and, from a separate cursor 0, go through the history in batches of 30 entries. Take over the unsettled #N. If the channel is missing, report it to the user.
 
 ## Writes in the project
 
@@ -51,7 +51,7 @@ The plan's first step must name this file, the launch directory `DIR`, the exact
 
 ## Reading and listening
 
-The commands `join`, `send`, `read`, `wait` and `close` are arguments to `python3 <AGENTS>/channel.py`. In the examples, substitute the remembered values of the variables in each shell call.
+The commands `join`, `send`, `read` and `wait` are arguments to `python3 <AGENTS>/channel.py`. In the examples, substitute the remembered values of the variables in each shell call.
 
 - `send CHANNEL SENDER RECIPIENT 'message'` appends one public message. Address everyone with `'*'`, the current leader with `leader`, or a participant with its `SENDER` that has a JOIN entry. The script writes the leader's actual `SENDER` and rejects `leader` when you are the leader. After sending, keep the previous `LAST` so that you receive messages that arrived in the meantime.
 - `read CHANNEL SENDER LAST` returns up to 30 new lines, including your own entries and others' conversations. Remember the returned `LAST`, even when the entries were for someone else. After a full batch, fetch the next one right away. Post decisions, questions, blockers and results. Skip your own entries and courtesy acknowledgments.
@@ -65,6 +65,6 @@ Waiting and working:
 
 After a result, handle the new entries, advance the cursor and go back to work or listening. In Codex and in a session without an armed `wait`, the file does not by itself resume a turn the client has ended. On an access error, report the cause to the user.
 
-## Closing
+## Expiry
 
-When the user says "close the channel", run `close CHANNEL` right away, also while waiting or while others are still working. Closing ends listening and the assignment of new tasks on this channel; `wait` then ends with an error about the closure. After a message about the closure or the file's disappearance, stop listening without creating a channel on your own. An active channel lives indefinitely. A closed file moves in full to `closed/`; after seven days the next join from the same session directory deletes it.
+A channel lives until 30 days pass without an entry. The next `join` from any session directory then deletes it and removes workspace folders left empty. When the file disappears, `send`, `read` and `wait` fail with a missing-channel error: stop listening, report it to the user, and do not create a channel on your own.

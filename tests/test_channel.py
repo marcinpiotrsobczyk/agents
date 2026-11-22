@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import fcntl
 import os
 from pathlib import Path
@@ -6,10 +7,23 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "channel.py"
+MISSING = "Channel is missing"
+# Runs the CLI given after it, printing "locking" just before every flock call.
+LAUNCHER = """
+import fcntl, runpy, sys
+flock = fcntl.flock
+def notify_then_lock(fd, operation):
+    print("locking", flush=True)
+    return flock(fd, operation)
+fcntl.flock = notify_then_lock
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
 
 
 class ChannelTests(unittest.TestCase):
@@ -25,13 +39,13 @@ class ChannelTests(unittest.TestCase):
         self.first = first["SENDER"]
         self.worker = self.join("codex", "--channel", self.channel)["SENDER"]
 
-    def cli(self, *args, check=True):
+    def cli(self, *args, check=True, cwd=None):
         return subprocess.run([sys.executable, self.script, *map(str, args)],
-                              cwd=self.directory, env=self.env, capture_output=True,
+                              cwd=cwd or self.directory, env=self.env, capture_output=True,
                               text=True, check=check, timeout=5)
 
-    def join(self, agent, *args):
-        lines = self.cli("join", agent, *args).stdout.splitlines()
+    def join(self, agent, *args, cwd=None):
+        lines = self.cli("join", agent, *args, cwd=cwd).stdout.splitlines()
         return dict(line.split("=", 1) for line in lines
                     if line.startswith(("CHANNEL=", "SENDER=", "LAST=")))
 
@@ -40,6 +54,28 @@ class ChannelTests(unittest.TestCase):
 
     def records(self):
         return [line.split("\t") for line in self.channel.read_text().splitlines()[1:]]
+
+    @contextmanager
+    def hold_lock(self, path):
+        with path.open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+    def start_at_lock(self, *args):
+        """Start the CLI and return once it reaches its first flock."""
+        proc = subprocess.Popen([sys.executable, "-c", LAUNCHER, self.script, *map(str, args)],
+                                cwd=self.directory, env=self.env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self.reap, proc)
+        self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+        self.assertEqual(proc.stdout.readline(), "locking\n")
+        return proc
+
+    @staticmethod
+    def reap(proc):
+        if proc.poll() is None:
+            proc.kill()
+        proc.communicate()
 
     def test_default_and_existing_recipient_forms(self):
         self.send(self.worker, "leader", "result #3")
@@ -86,36 +122,69 @@ class ChannelTests(unittest.TestCase):
         self.assertTrue(reply.endswith(f"LAST={last + 1}\n"))
 
     def test_resolve_recipient_after_acquiring_lock(self):
-        # Signal the parent at the exact point where the real CLI tries to lock.
-        launcher = """
-import fcntl, runpy, sys
-flock = fcntl.flock
-def notify_then_lock(fd, operation):
-    print("locking", flush=True)
-    return flock(fd, operation)
-fcntl.flock = notify_then_lock
-sys.argv = sys.argv[1:]
-runpy.run_path(sys.argv[0], run_name="__main__")
-"""
-        cmd = [sys.executable, "-c", launcher, self.script, "send", self.channel,
-               self.first, "leader", "result"]
-        with (self.channel.parent / ".lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            proc = subprocess.Popen(cmd, cwd=self.directory, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, text=True)
-            try:
-                self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
-                self.assertEqual(proc.stdout.readline(), "locking\n")
-                with self.channel.open("a") as stream:
-                    stream.write(f"time\t{self.worker}\t*\tLEADER {self.worker}\n")
-                fcntl.flock(lock, fcntl.LOCK_UN)
-                _, err = proc.communicate(timeout=5)
-                self.assertEqual(proc.returncode, 0, err)
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
-                proc.communicate()
+        with self.hold_lock(self.channel):
+            proc = self.start_at_lock("send", self.channel, self.first, "leader", "result")
+            with self.channel.open("a") as stream:
+                stream.write(f"time\t{self.worker}\t*\tLEADER {self.worker}\n")
+        _, err = proc.communicate(timeout=5)
+        self.assertEqual(proc.returncode, 0, err)
         self.assertEqual(self.records()[-1][2:], [self.worker, "result"])
+
+    def test_send_to_deleted_or_replaced_channel_writes_nothing(self):
+        # Changed while send waits for the lock: replaced by another file, or deleted as expire() does it.
+        replacement = self.directory / "replacement.txt"
+        shutil.copyfile(self.channel, replacement)
+        before = self.channel.read_bytes()
+        for change in (lambda: os.replace(replacement, self.channel), self.channel.unlink):
+            with self.hold_lock(self.channel):
+                proc = self.start_at_lock("send", self.channel, self.worker, "*", "late")
+                change()
+            _, err = proc.communicate(timeout=5)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn(MISSING, err)
+            if self.channel.exists():
+                self.assertEqual(self.channel.read_bytes(), before)
+        # Deleted before send, then with its empty workspace folder removed as well.
+        for remove in (lambda: None, self.channel.parent.rmdir):
+            remove()
+            result = self.cli("send", self.channel, self.worker, "*", "late", check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(MISSING, result.stderr)
+        self.assertFalse(self.channel.parent.exists())
+
+    def test_wait_exits_when_channel_is_deleted(self):
+        # While wait is blocked on the lock, as during expire(), and while it polls between reads.
+        for held in (True, False):
+            with self.subTest(held=held):
+                channel = Path(self.join("codex", "--new")["CHANNEL"])
+                last = len(channel.read_text().splitlines())
+                with channel.open("rb") as lock:
+                    if held:
+                        fcntl.flock(lock, fcntl.LOCK_EX)
+                    proc = self.start_at_lock("wait", channel, self.worker, last)
+                    channel.unlink()
+                _, err = proc.communicate(timeout=5)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn(MISSING, err)
+
+    def test_join_expires_idle_channels(self):
+        now = time.time()
+        recent_dir, joiner_dir = self.directory / "recent", self.directory / "joiner"
+        recent_dir.mkdir()
+        joiner_dir.mkdir()
+        recent = Path(self.join("codex", cwd=recent_dir)["CHANNEL"])
+        for path, days in ((self.channel, 31), (recent, 29)):
+            os.utime(path, (now - days * 86400,) * 2)
+        created = Path(self.join("codex", cwd=joiner_dir)["CHANNEL"])
+        self.assertFalse(self.channel.parent.exists())
+        self.assertTrue(recent.exists())
+        self.assertEqual(list(created.parent.iterdir()), [created])
+
+    def test_close_is_not_a_command(self):
+        result = self.cli("close", self.channel, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("invalid choice: 'close'", result.stderr)
+        self.assertTrue(self.channel.exists())
 
     def test_missing_cursor_includes_last_own_entry(self):
         for message in ("Taking #3", "result #3", "blocker #3"):

@@ -42,7 +42,7 @@ To choose a leader regardless of join order, tell that session `Read <repo>/PROT
 
 You can read the conversation in the file the leader named. All participants see all messages, including messages addressed to one person. To share something from a private window, tell the agent, for example, `Tell everyone on the channel that the tests passed`.
 
-On its own, `Read <repo>/PROTOCOL.md` joins the most recently modified open channel for the session directory, or creates the first one.
+On its own, `Read <repo>/PROTOCOL.md` joins the most recently modified channel for the session directory, or creates the first one.
 
 Claude Code works well as the leader because its background listener can resume the session after a turn ends. Codex works well as a worker waiting in a long-running `wait`. If Codex leads, including when it joins in plan mode, it must keep its turn open in `wait` until the expected reply arrives. Once its turn has ended, send a message in its window to resume it. A plan-mode leader assigns analysis and reviews until you accept the plan.
 
@@ -64,27 +64,15 @@ To assign implementation, the leader creates a separate branch and a Git worktre
 
 Once a session joins, it stays on that channel.
 
-## Close a channel or return to an old conversation
+## Return to an old conversation or start a new one
 
-Tell any participant `Close the channel`. New assignments stop, and agents notice the closure the next time they check. The conversation moves to `closed/`. Once seven days have passed, the next join from the same session directory deletes the archived file.
+A channel survives even if everyone exits. You can join it again later. If the old leader is gone, tell another session `Take over as leader of this channel`. Once 30 days pass without a new entry, the next join from any session directory deletes the channel and removes workspace folders left empty.
 
-An open channel survives even if everyone exits. You can join it again later. If the old leader is gone, tell another session `Take over as leader of this channel`.
-
-To close a channel after all sessions have exited, list open channels from a terminal in `<repo>`:
-
-```sh
-find channels -mindepth 2 -maxdepth 2 -type f -name '*.txt'
-```
-
-Use the path you chose in the following command.
-
-```sh
-python3 channel.py close 'channels/<workspace>/<channel>.txt'
-```
+To start a fresh conversation, follow the one-team instructions to create a new channel (`--new`) and have everyone join it by path. To end a channel right away, delete its file from a terminal in `<repo>`, for example `rm 'channels/<workspace>/<channel>.txt'`. Every `wait` on it then exits, and agents report the missing channel the next time they use it.
 
 ## Recover after a crash or power loss
 
-Old channels stay open. To start over, close them or follow the one-team instructions to create a new channel and have everyone join it by path. A plain `Read <repo>/PROTOCOL.md` while an old channel is still open can take you back to it and its previous leader.
+Old channels survive until 30 days pass without an entry. To start over, follow the one-team instructions to create a new channel and have everyone join it by path. A plain `Read <repo>/PROTOCOL.md` joins the session directory's most recently modified channel, which can take you back to an old conversation and its previous leader.
 
 ### Continue an accepted plan in a fresh context or window
 
