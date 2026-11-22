@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent / "channels"
 WEEK = 7 * 86400
 BATCH = 30
 SENDER = re.compile(r"(claude|codex)-[0-9a-f]{12}")
-LEADER = ("lider", "leader")
+LEADER = "leader"
 CLOSED = "Channel is closed or missing. Report this to the user."
 
 
@@ -32,9 +32,9 @@ def sender_id(value):
 
 
 def recipient_id(value):
-    if value != "*" and value not in LEADER and not SENDER.fullmatch(value):
+    if value != "*" and value != LEADER and not SENDER.fullmatch(value):
         raise argparse.ArgumentTypeError(
-            "Use '*', 'lider' or 'leader', or the SENDER of a participant that joined the channel."
+            "Use '*', 'leader', or the SENDER of a participant that joined the channel."
         )
     return value
 
@@ -94,7 +94,7 @@ def current_leader(path):
             if len(record) != 4:
                 continue
             _, sender, recipient, message = record
-            if number == 2 or (recipient == "*" and message == f"LIDER {sender}"):
+            if number == 2 or (recipient == "*" and message == f"LEADER {sender}"):
                 leader = sender
     if leader is None:
         raise SystemExit("Cannot identify the channel leader; nothing was written.")
@@ -187,7 +187,7 @@ def operate(args):
             raise SystemExit(CLOSED)
         if args.action == "send":
             recipient = args.recipient
-            if recipient in LEADER:
+            if recipient == LEADER:
                 recipient = current_leader(path)
                 if recipient == args.sender:
                     raise SystemExit(
@@ -220,7 +220,7 @@ for action in ["send", "read", "wait", "close"]:
         p.add_argument("sender", metavar="SENDER", type=sender_id)
     if action == "send":
         p.add_argument("recipient", metavar="RECIPIENT", type=recipient_id,
-                       help="'*' for everyone, 'lider' or 'leader' for the current leader, or a participant's SENDER")
+                       help="'*' for everyone, 'leader' for the current leader, or a participant's SENDER")
         p.add_argument("message", metavar="MESSAGE")
     if action in ("read", "wait"):
         p.add_argument("last", metavar="LAST", type=int)

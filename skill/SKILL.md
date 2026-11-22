@@ -4,4 +4,4 @@ description: Join, resume or lead the shared Claude Code/Codex channel. Use only
 disable-model-invocation: true
 ---
 
-Read `PROTOCOL.md` in this skill's directory and follow it. In its commands, `<AGENTS>` is this directory, which also contains `channel.py`. The user's words after the skill name (for example `lider` or `leader`, `--new [TOPIC]`, `--channel PATH`, or the data for resuming a channel) count as the words of the command that told you to read `PROTOCOL.md`.
+Read `PROTOCOL.md` in this skill's directory and follow it. In its commands, `<AGENTS>` is this directory, which also contains `channel.py`. The user's words after the skill name (for example `leader`, `--new [TOPIC]`, `--channel PATH`, or the data for resuming a channel) count as the words of the command that told you to read `PROTOCOL.md`.

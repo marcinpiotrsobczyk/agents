@@ -42,16 +42,14 @@ class ChannelTests(unittest.TestCase):
         return [line.split("\t") for line in self.channel.read_text().splitlines()[1:]]
 
     def test_default_and_existing_recipient_forms(self):
-        self.send(self.worker, "lider", "result #3")
-        self.send(self.worker, "leader", "result #4")
+        self.send(self.worker, "leader", "result #3")
         self.send(self.worker, self.first, "direct")
         self.send(self.first, "*", "broadcast")
-        self.assertEqual([row[2:] for row in self.records()[-4:]],
-                         [[self.first, "result #3"], [self.first, "result #4"],
-                          [self.first, "direct"], ["*", "broadcast"]])
+        self.assertEqual([row[2:] for row in self.records()[-3:]],
+                         [[self.first, "result #3"], [self.first, "direct"], ["*", "broadcast"]])
 
         before = self.channel.read_bytes()
-        for invalid in ("codex-ffffffffffff", "Lider", "boss"):
+        for invalid in ("codex-ffffffffffff", "Leader", "lider", "boss"):
             with self.subTest(invalid=invalid):
                 result = self.cli("send", self.channel, self.worker, invalid, "invalid", check=False)
                 self.assertNotEqual(result.returncode, 0)
@@ -59,30 +57,29 @@ class ChannelTests(unittest.TestCase):
 
     def test_leader_cannot_address_itself_by_alias(self):
         before = self.channel.read_bytes()
-        for alias in ("lider", "leader"):
-            with self.subTest(alias=alias):
-                result = self.cli("send", self.channel, self.first, alias, "to myself", check=False)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("current leader", result.stderr)
-                self.assertEqual(self.channel.read_bytes(), before)
+        result = self.cli("send", self.channel, self.first, "leader", "to myself", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("current leader", result.stderr)
+        self.assertEqual(self.channel.read_bytes(), before)
         self.send(self.first, self.first, "explicit self")
         self.send(self.first, "*", "broadcast")
         self.assertEqual([row[2:] for row in self.records()[-2:]],
                          [[self.first, "explicit self"], ["*", "broadcast"]])
 
     def test_last_public_self_declaration_and_wait(self):
-        self.send(self.worker, "*", f"LIDER {self.worker}")
-        self.send(self.first, "*", f"LIDER {self.first}")
-        self.send(self.worker, "*", f"LIDER {self.worker}")
-        self.send(self.first, self.worker, f"LIDER {self.first}")
-        self.send(self.first, "*", f"LIDER {self.worker}")
-        self.send(self.first, "*", f"LIDER {self.first} later")
+        self.send(self.worker, "*", f"LEADER {self.worker}")
+        self.send(self.first, "*", f"LEADER {self.first}")
+        self.send(self.worker, "*", f"LEADER {self.worker}")
+        self.send(self.first, self.worker, f"LEADER {self.first}")
+        self.send(self.first, "*", f"LEADER {self.worker}")
+        self.send(self.first, "*", f"LEADER {self.first} later")
+        self.send(self.first, "*", f"LIDER {self.first}")  # The legacy token no longer counts.
         # Put the valid declaration outside join's 20-line preview.
         with self.channel.open("a") as stream:
             for i in range(21):
                 stream.write(f"time\t{self.first}\t{self.first}\tmessage {i}\n")
         last = len(self.records()) + 1
-        self.send(self.first, "lider", "done #3")
+        self.send(self.first, "leader", "done #3")
         self.assertEqual(self.records()[-1][1:], [self.first, self.worker, "done #3"])
         reply = self.cli("wait", self.channel, self.worker, last).stdout
         self.assertIn(f"\t{self.worker}\tdone #3\n", reply)
@@ -101,7 +98,7 @@ sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
         cmd = [sys.executable, "-c", launcher, self.script, "send", self.channel,
-               self.first, "lider", "result"]
+               self.first, "leader", "result"]
         with (self.channel.parent / ".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             proc = subprocess.Popen(cmd, cwd=self.directory, stdout=subprocess.PIPE,
@@ -110,7 +107,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
                 self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
                 self.assertEqual(proc.stdout.readline(), "locking\n")
                 with self.channel.open("a") as stream:
-                    stream.write(f"time\t{self.worker}\t*\tLIDER {self.worker}\n")
+                    stream.write(f"time\t{self.worker}\t*\tLEADER {self.worker}\n")
                 fcntl.flock(lock, fcntl.LOCK_UN)
                 _, err = proc.communicate(timeout=5)
                 self.assertEqual(proc.returncode, 0, err)
@@ -121,7 +118,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         self.assertEqual(self.records()[-1][2:], [self.worker, "result"])
 
     def test_missing_cursor_includes_last_own_entry(self):
-        for message in ("Biorę #3", "wynik #3", "blokada #3"):
+        for message in ("Taking #3", "result #3", "blocker #3"):
             with self.subTest(message=message):
                 self.send(self.worker, self.first, message)
                 self.send(self.first, self.worker, "follow-up")
@@ -135,7 +132,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     @unittest.skipUnless(Path("/proc/self/cwd").exists(), "Claude session lookup requires Linux")
     def test_switch_client_uses_saved_cursor(self):
         saved_last = len(self.records()) + 1
-        self.send(self.worker, "lider", "before takeover")
+        self.send(self.worker, "leader", "before takeover")
         # Give the Claude CLI a live process whose startup directory is the workspace.
         with subprocess.Popen([sys.executable, "-c", "input()"], cwd=self.directory,
                               stdin=subprocess.PIPE) as claude:
@@ -145,8 +142,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
                 new_id = joined["SENDER"]
                 self.assertTrue(new_id.startswith("claude-"))
                 self.assertGreater(int(joined["LAST"]), saved_last)
-                self.send(new_id, "*", f"LIDER {new_id}")
-                self.send(self.worker, "lider", "after takeover")
+                self.send(new_id, "*", f"LEADER {new_id}")
+                self.send(self.worker, "leader", "after takeover")
                 recovered = self.cli("read", self.channel, new_id, saved_last).stdout
                 self.assertTrue(recovered.startswith(f"{saved_last + 1}\t"))
                 self.assertIn(f"\t{self.first}\tbefore takeover\n", recovered)
