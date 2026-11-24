@@ -26,7 +26,8 @@ class Sandbox(unittest.TestCase):
         self.home = self.base / "home"
         self.home.mkdir()
         self.env = {key: value for key, value in os.environ.items()
-                    if key not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "CLAUDE_PID", "CHANNEL_INSTALL_EXTRA_ROOTS")}
+                    if key not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME",
+                                   "CLAUDE_PID", "CHANNEL_INSTALL_EXTRA_ROOTS")}
         self.env.update(HOME=str(self.home), CHANNEL_INSTALL_TEST_HOME=str(self.home))
 
     def install(self, *args, check=True):
@@ -74,14 +75,15 @@ class InstallTests(Sandbox):
         other = self.profile("profiles/.claude", "history.jsonl")
         deepest = self.profile("x/y/.claude", "history.jsonl")
         codex = self.profile(".codex")
+        kimi = self.profile(".kimi-code")
         project = self.profile("work/project/.claude")
         too_deep = self.profile("a/b/c/.claude", ".credentials.json")
         result = self.install()
-        for root in (main, codex):
+        for root in (main, codex, kimi):
             self.assertLinked(root)
         for root in (other, deepest, project, too_deep):
             self.assertFalse(os.path.lexists(root / "skills"))
-        self.assertEqual(len(self.created(result.stdout)), 2)
+        self.assertEqual(len(self.created(result.stdout)), 3)
 
     def test_extra_roots_support_multiple_paths_and_spaces_without_markers(self):
         main = self.profile(".claude", "history.jsonl")
@@ -106,28 +108,34 @@ class InstallTests(Sandbox):
 
     def test_environment_roots_need_no_marker(self):
         default_codex = self.profile(".codex")
+        default_kimi = self.profile(".kimi-code")
         claude = self.profile("custom-claude")
         codex = self.profile("custom-codex")
-        self.env.update(CLAUDE_CONFIG_DIR=str(claude), CODEX_HOME=str(codex))
+        kimi = self.profile("custom-kimi")
+        self.env.update(CLAUDE_CONFIG_DIR=str(claude), CODEX_HOME=str(codex), KIMI_CODE_HOME=str(kimi))
         self.install()
         self.assertLinked(claude)
         self.assertLinked(codex)
+        self.assertLinked(kimi)
         self.assertFalse(os.path.lexists(default_codex / "skills"))
+        self.assertFalse(os.path.lexists(default_kimi / "skills"))
 
     def test_explicit_roots_disable_autodetection(self):
         marked = self.profile(".claude", ".credentials.json")
         default_codex = self.profile(".codex")
+        default_kimi = self.profile(".kimi-code")
         configured = self.profile("configured", "history.jsonl")
         extra = self.profile("extra")
-        self.env.update(CLAUDE_CONFIG_DIR=str(configured), CODEX_HOME=str(configured))
+        self.env.update(CLAUDE_CONFIG_DIR=str(configured), CODEX_HOME=str(configured),
+                        KIMI_CODE_HOME=str(configured))
         self.env["CHANNEL_INSTALL_EXTRA_ROOTS"] = str(extra)
-        for option in ("--claude", "--codex"):
+        for option in ("--claude", "--codex", "--kimi"):
             with self.subTest(option=option):
                 clean = self.profile(f"clean{option}")
                 result = self.install(option, clean)
                 self.assertLinked(clean)
                 self.assertEqual(len(self.created(result.stdout)), 1)
-        for root in (marked, default_codex, configured, extra):
+        for root in (marked, default_codex, default_kimi, configured, extra):
             self.assertFalse(os.path.lexists(root / "skills"))
 
     def test_conflicts_write_nothing(self):
@@ -204,7 +212,7 @@ class InstallTests(Sandbox):
         self.env["CHANNEL_INSTALL_EXTRA_ROOTS"] = os.pathsep
         result = self.install(check=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("--claude ROOT or --codex ROOT", result.stderr)
+        self.assertIn("--claude ROOT, --codex ROOT or --kimi ROOT", result.stderr)
         self.assertFalse(os.path.lexists(root / "skills"))
 
 
@@ -235,6 +243,7 @@ class SkillTests(Sandbox):
     def test_clients_share_one_channel_through_their_links(self):
         claude = self.profile(".claude", ".credentials.json")
         codex = self.profile(".codex")
+        kimi = self.profile(".kimi-code")
         self.install()
         session = self.base / "session"
         session.mkdir()
@@ -246,9 +255,10 @@ class SkillTests(Sandbox):
                                    CLAUDE_PID=str(process.pid))
             finally:
                 process.terminate()
-        third = self.join(self.skill / "channel.py", "codex", session)
-        self.assertEqual(first["CHANNEL"], second["CHANNEL"])
-        self.assertEqual(first["CHANNEL"], third["CHANNEL"])
+        third = self.join(kimi / "skills" / "channel" / "channel.py", "kimi", session)
+        fourth = self.join(self.skill / "channel.py", "codex", session)
+        for joined in (second, third, fourth):
+            self.assertEqual(first["CHANNEL"], joined["CHANNEL"])
         self.assertEqual(Path(first["CHANNEL"]).parent.parent, self.repo / "channels")
         for stray in (self.skill / "channels", session / "channels"):
             self.assertFalse(os.path.lexists(stray), stray)

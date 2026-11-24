@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Link the channel skill into Claude Code and Codex configuration directories."""
+"""Link the channel skill into Claude Code, Codex and Kimi Code configuration directories."""
 import argparse
 import os
 from pathlib import Path
@@ -24,8 +24,9 @@ def env_root(name):
 
 
 def roots(args):
-    if args.claude or args.codex:
-        return [("claude", root) for root in args.claude] + [("codex", root) for root in args.codex]
+    if args.claude or args.codex or args.kimi:
+        return ([("claude", root) for root in args.claude] + [("codex", root) for root in args.codex]
+                + [("kimi", root) for root in args.kimi])
     home = real_home()
     found = [("claude", root) for root in [env_root("CLAUDE_CONFIG_DIR")] if root]
     default_claude = home / ".claude"
@@ -34,6 +35,9 @@ def roots(args):
     codex = env_root("CODEX_HOME")
     if codex or (home / ".codex").is_dir():
         found.append(("codex", codex or home / ".codex"))
+    kimi = env_root("KIMI_CODE_HOME")
+    if kimi or (home / ".kimi-code").is_dir():
+        found.append(("kimi", kimi or home / ".kimi-code"))
     found += [("extra", Path(value)) for value in os.environ.get(EXTRA_ROOTS, "").split(os.pathsep) if value]
     return found
 
@@ -71,24 +75,27 @@ def preflight(targets):
 def main():
     parser = argparse.ArgumentParser(
         description=f"Install the channel skill at ROOT/skills/{NAME}.\n"
-                    "Pass --claude or --codex to install only in the directories you list.\n"
-                    "With neither option, the installer uses the default profiles and any extra\n"
-                    f"Claude Code or Codex directories in {EXTRA_ROOTS} (separated by {os.pathsep!r}).",
+                    "Pass --claude, --codex or --kimi to install only in the directories you list.\n"
+                    "With none of these options, the installer uses the default profiles and any extra\n"
+                    f"Claude Code, Codex or Kimi Code directories in {EXTRA_ROOTS} (separated by {os.pathsep!r}).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=("Examples\n"
-                "  ./install.py --claude /profiles/claude --codex /profiles/codex\n"
-                f"  {EXTRA_ROOTS}=/profiles/claude{os.pathsep}/profiles/codex ./install.py"))
+                "  ./install.py --claude /profiles/claude --codex /profiles/codex --kimi /profiles/kimi\n"
+                f"  {EXTRA_ROOTS}=/profiles/claude{os.pathsep}/profiles/kimi ./install.py"))
     parser.add_argument("--dry-run", action="store_true", help="show the planned links and conflicts, write nothing")
     parser.add_argument("--claude", metavar="ROOT", action="append", default=[],
                         help="a Claude Code configuration directory; repeatable")
     parser.add_argument("--codex", metavar="ROOT", action="append", default=[],
                         help="a Codex home directory; repeatable")
+    parser.add_argument("--kimi", metavar="ROOT", action="append", default=[],
+                        help="a Kimi Code home directory; repeatable")
     args = parser.parse_args()
     if not (SKILL / "SKILL.md").is_file():
         sys.exit(f"Missing {SKILL / 'SKILL.md'}; run install.py from the channel repository.")
     targets = roots(args)
     if not targets:
-        sys.exit("Found no Claude Code or Codex configuration directory; name one with --claude ROOT or --codex ROOT.")
+        sys.exit("Found no Claude Code, Codex or Kimi Code configuration directory;"
+                 " name one with --claude ROOT, --codex ROOT or --kimi ROOT.")
     create, present, conflicts = preflight(targets)
     for client, link in present:
         print(f"already linked ({client}): {link}")

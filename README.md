@@ -4,19 +4,21 @@ In the examples, replace `<repo>` with the path to the shared clone containing `
 
 ## Install as a skill
 
-Run `python3 <repo>/install.py` once. It links `skills/channel` in each Claude Code and Codex configuration directory to `<repo>/skill`:
+Run `python3 <repo>/install.py` once. It links `skills/channel` in each Claude Code, Codex and Kimi Code configuration directory to `<repo>/skill`:
 
 - Claude Code: `$CLAUDE_CONFIG_DIR` when it is set, and `~/.claude` if it holds `.credentials.json` or `history.jsonl`.
-- Codex: `$CODEX_HOME`, or `~/.codex` when it exists. Codex also reads `~/.agents/skills`; the installer leaves that directory alone, so the skill is listed once.
-- Kimi Code: `~/.agents/skills`, which the installer also leaves alone; create the link yourself, for example `ln -s <repo>/skill ~/.agents/skills/channel`.
+- Codex: `$CODEX_HOME`, or `~/.codex` when it exists.
+- Kimi Code: `$KIMI_CODE_HOME`, or `~/.kimi-code` when it exists.
 
-To install only in specific profiles, pass `--claude ROOT` or `--codex ROOT`. You can combine the options or repeat either one. For example, from the repository directory:
+Codex and Kimi Code also read `~/.agents/skills`; the installer leaves that directory alone, so the skill is listed once. If you created `~/.agents/skills/channel` by hand under earlier instructions, remove that link, or Kimi Code will list the skill twice.
+
+To install only in specific profiles, pass `--claude ROOT`, `--codex ROOT` or `--kimi ROOT`. You can combine the options or repeat any one. For example, from the repository directory:
 
 ```sh
-./install.py --claude /profiles/claude --codex /profiles/codex
+./install.py --claude /profiles/claude --codex /profiles/codex --kimi /profiles/kimi
 ```
 
-To include extra profiles alongside the defaults, set `CHANNEL_INSTALL_EXTRA_ROOTS` to existing Claude Code or Codex directories separated by a colon, then run the installer without profile flags. You can keep the export in your shell configuration.
+To include extra profiles alongside the defaults, set `CHANNEL_INSTALL_EXTRA_ROOTS` to existing Claude Code, Codex or Kimi Code directories separated by a colon, then run the installer without profile flags. You can keep the export in your shell configuration.
 
 ```sh
 export CHANNEL_INSTALL_EXTRA_ROOTS="/profiles/claude:/profiles/codex"
