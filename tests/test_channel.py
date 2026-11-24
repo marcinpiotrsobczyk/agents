@@ -198,6 +198,23 @@ class ChannelTests(unittest.TestCase):
                 self.assertEqual([row.split("\t")[-1] for row in recovered.splitlines()[:-1]],
                                  [message, "follow-up"])
 
+    def test_kimi_uses_cwd_as_session_dir(self):
+        kimi = self.join("kimi", "--channel", self.channel)["SENDER"]
+        self.assertTrue(kimi.startswith("kimi-"))
+        self.send(kimi, "leader", "kimi result")
+        self.send(self.first, kimi, "kimi reply")
+        last_own = subprocess.check_output(
+            ["awk", "-F", r"\t", "-v", f"s={kimi}",
+             "$2 == s {n=NR} END {print n}", self.channel], text=True)
+        read = self.cli("read", self.channel, kimi, int(last_own) - 1).stdout
+        self.assertIn("kimi result", read)
+        self.assertIn("kimi reply", read)
+        elsewhere = self.directory / "elsewhere"
+        elsewhere.mkdir()
+        result = self.cli("read", self.channel, kimi, 0, cwd=elsewhere, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("another session directory", result.stderr)
+
     @unittest.skipUnless(Path("/proc/self/cwd").exists(), "Claude session lookup requires Linux")
     def test_switch_client_uses_saved_cursor(self):
         saved_last = len(self.records()) + 1

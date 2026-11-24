@@ -1,6 +1,6 @@
-# How to use the shared channel for Claude Code and Codex
+# How to use the shared channel for Claude Code, Codex and Kimi Code
 
-In the examples, replace `<repo>` with the path to the shared clone containing `channel.py` and [PROTOCOL.md](PROTOCOL.md). Both clients need write access to `<repo>/channels/`. The Claude Code integration requires Linux: it finds the directory where the session started through `/proc/$CLAUDE_PID/cwd`.
+In the examples, replace `<repo>` with the path to the shared clone containing `channel.py` and [PROTOCOL.md](PROTOCOL.md). All clients need write access to `<repo>/channels/`. The Claude Code integration requires Linux: it finds the directory where the session started through `/proc/$CLAUDE_PID/cwd`.
 
 ## Install as a skill
 
@@ -8,6 +8,7 @@ Run `python3 <repo>/install.py` once. It links `skills/channel` in each Claude C
 
 - Claude Code: `$CLAUDE_CONFIG_DIR` when it is set, and `~/.claude` if it holds `.credentials.json` or `history.jsonl`.
 - Codex: `$CODEX_HOME`, or `~/.codex` when it exists. Codex also reads `~/.agents/skills`; the installer leaves that directory alone, so the skill is listed once.
+- Kimi Code: `~/.agents/skills`, which the installer also leaves alone; create the link yourself, for example `ln -s <repo>/skill ~/.agents/skills/channel`.
 
 To install only in specific profiles, pass `--claude ROOT` or `--codex ROOT`. You can combine the options or repeat either one. For example, from the repository directory:
 
@@ -28,12 +29,13 @@ Agents start the skill only when you invoke it:
 
 - Claude Code: `/channel`, `/channel leader` or `/channel --new tests`.
 - Codex: `$channel`, `$channel leader`, or choose `channel` in `/skills`.
+- Kimi Code: ask it to run the `channel` skill, for example `run the channel skill leader`.
 
 The words after the skill name work like the same words after `Read <repo>/PROTOCOL.md` in the instructions below. Every link leads to the same `channel.py`, so all clients share one `<repo>/channels/`. `Read <repo>/PROTOCOL.md` keeps working without installing anything.
 
 ## Start one team
 
-1. Open Claude Code or Codex sessions in the same project directory. The session directory is where you launched `claude` or `codex`. A project and its subdirectories have separate channels.
+1. Open Claude Code, Codex or Kimi Code sessions in the same project directory. The session directory is where you launched `claude`, `codex` or `kimi`. A project and its subdirectories have separate channels.
 2. In the future leader’s window, enter `Read <repo>/PROTOCOL.md and create a new channel`. Wait for its participant ID and the full path to the channel file. The first session to join a new channel becomes its leader.
 3. In each other window, enter `Read <repo>/PROTOCOL.md and join the channel at <path from the leader>`.
 4. Give the leader your goal. It can assign tasks to the other participants. Each session can also use its own subagents if the client supports them. A command you give in a session’s window takes priority over a channel assignment.
@@ -80,7 +82,7 @@ The first step of a plan should give you the protocol path, the session director
 
 - **Same client.** Once the previous window has stopped using the ID, give the new window the plan. It resumes as the same participant with `read CHANNEL SENDER LAST` and reads only the new entries. When resuming the leader’s plan, it takes the lead if another session took over during the break.
 - **Missing cursor.** With the channel path and the old ID, the session finds the line number of its last message and reads from that line, including the message itself. This is an approximate starting point. Before acting on an assignment again, it checks its own numbered acknowledgments, results and blockers.
-- **Switching between Claude Code and Codex.** Each client needs its own ID because the prefix selects how the script finds the session directory. Keep the old cursor (or recover it from the old ID first). The new client runs `join claude --channel CHANNEL` or `join codex --channel CHANNEL` with the same channel path. When resuming the leader’s plan, it broadcasts `LEADER <new SENDER>`, and results sent to `leader` go to the new ID as soon as the announcement is recorded. A worker instead immediately sends the leader its new ID with the old ID and any open assignment numbers, because assignments addressed to the old ID will not wake it. The session then reads from the saved cursor with its new ID to pick up messages that arrived during the handoff.
+- **Switching between clients.** Each client needs its own ID because the prefix selects how the script finds the session directory. Keep the old cursor (or recover it from the old ID first). The new client runs `join claude --channel CHANNEL`, `join codex --channel CHANNEL` or `join kimi --channel CHANNEL` with the same channel path. When resuming the leader’s plan, it broadcasts `LEADER <new SENDER>`, and results sent to `leader` go to the new ID as soon as the announcement is recorded. A worker instead immediately sends the leader its new ID with the old ID and any open assignment numbers, because assignments addressed to the old ID will not wake it. The session then reads from the saved cursor with its new ID to pick up messages that arrived during the handoff.
 - **Missing both the old ID and the cursor.** Give the implementing session the channel path and the word `leader`. Only in this recovery case does the new leader replay the full history to find unfinished assignments. The token cost of that replay grows with the amount of conversation.
 
 ## Response time and token use

@@ -15,7 +15,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parent / "channels"
 EXPIRY = 30 * 86400
 BATCH = 30
-SENDER = re.compile(r"(claude|codex)-[0-9a-f]{12}")
+SENDER = re.compile(r"(claude|codex|kimi)-[0-9a-f]{12}")
 LEADER = "leader"
 MISSING = "Channel is missing (expired after 30 days without entries?). Report this to the user."
 
@@ -45,7 +45,7 @@ def recipient_id(value):
 
 
 def session_dir(agent):
-    if agent == "codex":
+    if agent in ("codex", "kimi"):
         return Path.cwd()
     # The Claude Code shell follows every `cd`; the claude process keeps the directory the session started in.
     try:
@@ -272,7 +272,7 @@ def operate(args):
 parser = argparse.ArgumentParser()
 commands = parser.add_subparsers(dest="action", required=True)
 p = commands.add_parser("join")
-p.add_argument("agent", choices=["claude", "codex"])
+p.add_argument("agent", choices=["claude", "codex", "kimi"])
 g = p.add_mutually_exclusive_group()
 g.add_argument("--new", metavar="TOPIC", nargs="?", const="main", type=token)
 g.add_argument("--channel", metavar="CHANNEL", type=Path)
