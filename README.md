@@ -56,6 +56,10 @@ For channel assignments, only the current leader writes in the session directory
 
 To assign implementation, the leader creates a separate branch and a Git worktree next to the repository’s top-level directory, outside its working tree, for example `<repository top level>-wt-<SENDER>`, and gives the worker its path. `git rev-parse --show-toplevel` gives the top-level directory, even when the session runs in a subdirectory of the repository. This lets the worker edit, test and commit using its own checkout and index. Git can write the necessary worktree metadata, objects and branch reference in the shared `.git` directory. Codex runs project commands in its assigned worktree and keeps calling the original `channel.py` from the session directory. The worker sends its result or blocker, including the assignment number, with `send CHANNEL SENDER leader '… #N …'`. The script writes the current leader’s actual ID to the channel and rejects a message the leader sends to itself through `leader`. The leader integrates the worker’s commit with `git cherry-pick` and cleans up the worktree after verifying integration.
 
+### Exchanging files
+
+Agents pass larger material — reports, plans, logs, patches — as files instead of chat lines. A shared file sits next to the channel file, named after it: the channel name without `.txt`, a dot, then the author's `SENDER` and a description, for example `main-1a2b3c4d5e6f.claude-0123456789ab-review.md`. Participants publish atomically (write a `.part` name, then rename), announce the file name on the channel and read the files with their normal tools; workers may write them because they are channel data outside the session directory. A worker that ran the tests sends the verdict and the failing lines with the log's file name, not the whole log. The files are removed when their channel expires or after you delete the channel file, so copy out anything you want to keep.
+
 ## Run several teams at once
 
 **In different directories**, repeat the one-team instructions for each team. Channel selection uses the exact session directory.
@@ -70,9 +74,9 @@ Once a session joins, it stays on that channel.
 
 ## Return to an old conversation or start a new one
 
-A channel survives even if everyone exits. You can join it again later. If the old leader is gone, tell another session `Take over as leader of this channel`. Once 30 days pass without a new entry, the next join from any session directory deletes the channel and removes workspace folders left empty.
+A channel survives even if everyone exits. You can join it again later. If the old leader is gone, tell another session `Take over as leader of this channel`. Once 30 days pass without a new entry, the next join from any session directory deletes the channel with the files named after it and removes workspace folders left empty.
 
-To start a fresh conversation, follow the one-team instructions to create a new channel (`--new`) and have everyone join it by path. To end a channel right away, delete its file from a terminal in `<repo>`, for example `rm 'channels/<workspace>/<channel>.txt'`. Every `wait` on it then exits, and agents report the missing channel the next time they use it.
+To start a fresh conversation, follow the one-team instructions to create a new channel (`--new`) and have everyone join it by path. To end a channel right away, delete its file from a terminal in `<repo>`, for example `rm 'channels/<workspace>/<channel>.txt'`. Every `wait` on it then exits, and agents report the missing channel the next time they use it. The next join also removes the files named after the channel.
 
 ## Recover after a crash or power loss
 

@@ -180,6 +180,39 @@ class ChannelTests(unittest.TestCase):
         self.assertTrue(recent.exists())
         self.assertEqual(list(created.parent.iterdir()), [created])
 
+    def test_join_removes_files_of_gone_channels(self):
+        now = time.time()
+        keeper_dir = self.directory / "keeper"
+        keeper_dir.mkdir()
+        kept = Path(self.join("codex", cwd=keeper_dir)["CHANNEL"])
+        kept_shared = kept.with_name(kept.stem + ".notes.md")
+        kept_shared.write_text("shared\n")
+        orphan_dir = self.directory / "orphan"
+        orphan_dir.mkdir()
+        orphan = Path(self.join("codex", cwd=orphan_dir)["CHANNEL"])
+        orphan.with_name(orphan.stem + ".notes.md").write_text("shared\n")
+        orphan.unlink()  # Ended by hand, its shared files left behind.
+        self.channel.with_name(self.channel.stem + ".report.md").write_text("shared\n")
+        os.utime(self.channel, (now - 31 * 86400,) * 2)
+        joiner_dir = self.directory / "joiner"
+        joiner_dir.mkdir()
+        self.join("codex", cwd=joiner_dir)
+        self.assertTrue(kept.exists())
+        self.assertTrue(kept_shared.exists())
+        self.assertFalse(self.channel.parent.exists())
+        self.assertFalse(orphan.parent.exists())
+
+    def test_shared_files_are_not_channels(self):
+        shared = self.channel.with_name(self.channel.stem + ".notes.txt")
+        shared.write_text("not a channel\n")
+        # Newer than the channel, yet join must not mistake it for one.
+        joined = self.join("codex")
+        self.assertEqual(Path(joined["CHANNEL"]), self.channel)
+        # Old, yet expire() must not delete it while its channel lives.
+        os.utime(shared, (time.time() - 31 * 86400,) * 2)
+        self.join("codex", "--channel", self.channel)
+        self.assertTrue(shared.exists())
+
     def test_close_is_not_a_command(self):
         result = self.cli("close", self.channel, check=False)
         self.assertEqual(result.returncode, 2)

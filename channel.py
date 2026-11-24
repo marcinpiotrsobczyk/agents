@@ -9,6 +9,7 @@ import io
 import os
 from pathlib import Path
 import re
+import shutil
 import time
 from uuid import uuid4
 
@@ -18,6 +19,9 @@ BATCH = 30
 SENDER = re.compile(r"(claude|codex|kimi)-[0-9a-f]{12}")
 LEADER = "leader"
 MISSING = "Channel is missing (expired after 30 days without entries?). Report this to the user."
+# A channel file is named <topic>-<12 hex>.txt; shared files are named <channel stem>.<name>.
+CHANNEL_NAME = re.compile(r"[a-zA-Z0-9_-]{1,48}-[0-9a-f]{12}\.txt(\.part)?")
+SHARED_NAME = re.compile(r"([a-zA-Z0-9_-]{1,48}-[0-9a-f]{12})\..+")
 
 
 class Missing(Exception):
@@ -144,10 +148,12 @@ def show(rows, previous):
 
 
 def expire():
-    """Delete channels without an entry for EXPIRY seconds, then remove empty workspace folders."""
+    """Delete channels without an entry for EXPIRY seconds, the files named after them and empty workspace folders."""
     cutoff = time.time() - EXPIRY
     # A .part draft outlives its join only if that join crashed before publishing it.
     for path in (*ROOT.glob("*/*.txt"), *ROOT.glob("*/*.part")):
+        if not CHANNEL_NAME.fullmatch(path.name):
+            continue  # A shared file, not a channel; the sweep below handles it.
         try:
             if path.stat().st_mtime > cutoff:
                 continue
@@ -156,6 +162,16 @@ def expire():
                     path.unlink()
         except (FileNotFoundError, Missing):
             pass
+    # A shared file without its channel file is an orphan left by an expired or hand-deleted channel.
+    for path in ROOT.glob("*/*"):
+        if CHANNEL_NAME.fullmatch(path.name):
+            continue
+        shared = SHARED_NAME.fullmatch(path.name)
+        if shared and not path.with_name(f"{shared[1]}.txt").exists():
+            if path.is_symlink() or not path.is_dir():
+                path.unlink(missing_ok=True)
+            else:
+                shutil.rmtree(path, ignore_errors=True)
     for folder in ROOT.glob("*"):
         try:
             folder.rmdir()  # Removes only an empty folder, so a channel created meanwhile keeps its own.
@@ -182,7 +198,8 @@ def create(folder, topic, directory, record):
 
 def choose(args, folder, directory):
     """Return the channel to join, or None to create one."""
-    active = list(folder.glob("*.txt"))
+    # Shared files may end in .txt too; only real channel names count.
+    active = [path for path in folder.glob("*.txt") if CHANNEL_NAME.fullmatch(path.name)]
     if args.channel:
         path = args.channel.resolve()
         if path not in active:

@@ -47,7 +47,7 @@ The plan's first step must name this file, the launch directory `DIR`, the exact
 ## Writes in the project
 
 - For tasks from the channel, only the current leader writes files in `DIR` and its subdirectories and changes the index or branch of the main working tree. This includes writes by Git, tests, generators and subagents. After losing the role, stop writing and report running operations and uncommitted changes to your successor.
-- Every participant may use `channel.py` and temporary files outside `DIR`. A user's command in a worker's window allows writes within that command and the session's permissions.
+- Every participant may use `channel.py`, publish files named after the channel and use temporary files outside `DIR`. A user's command in a worker's window allows writes within that command and the session's permissions.
 - For an assigned implementation, the leader prepares a separate branch for the worker and a worktree next to the repository's top-level directory (`git -C "$DIR" rev-parse --show-toplevel`), that is, outside its working tree, and gives its path. The worker edits, tests and commits there. Its worktree's entries in the shared `.git` are allowed, including objects and its own branch reference. Codex runs project commands with its worktree as `workdir`, and the original `<AGENTS>/channel.py` from the session directory as always. Send the hash to `leader`. The leader integrates the commit with `cherry-pick` and cleans up the assigned worktree after confirming the integration.
 
 ## Reading and listening
@@ -66,6 +66,15 @@ Waiting and working:
 
 After a result, handle the new entries, advance the cursor and go back to work or listening. In Codex and in a session without an armed `wait`, the file does not by itself resume a turn the client has ended. On an access error, report the cause to the user.
 
+## Exchanging files
+
+Larger material — reports, plans, logs, patches — goes to files, not into messages. Publish a file next to the channel file, named after it: the channel file's name without `.txt`, a dot, then your `SENDER` and a description, for example `channels/<workspace>/main-1a2b3c4d5e6f.claude-0123456789ab-review.md` for the channel `main-1a2b3c4d5e6f.txt`. These files are channel data outside `DIR`, so every participant may write them; the leader's exclusive right to write in `DIR` does not cover them.
+
+- Publish a file atomically: write it under a name ending in `.part`, then rename it to the final name. Readers ignore `*.part` entries. Update a document the same way — rename the new version over the old one.
+- A shared document, such as common notes, has an agreed name without a `SENDER`, for example `main-1a2b3c4d5e6f.notes.md`, and any participant may update it.
+- Announce a published file with `send`: the file name and the essence in one line. Keep the detail in the file. A result with large output, such as a full test log, is a file too: send the verdict and the lines that matter with the file name, never the whole output. When others should re-read an updated shared document, say so on the channel. Read announced files with your normal tools.
+- The files named after a channel live with it: when the channel expires or its file is deleted, the next `join` removes them. Copy anything you need long-term out of the channels directory.
+
 ## Expiry
 
-A channel lives until 30 days pass without an entry. The next `join` from any session directory then deletes it and removes workspace folders left empty. When the file disappears, `send`, `read` and `wait` fail with a missing-channel error: stop listening, report it to the user, and do not create a channel on your own.
+A channel lives until 30 days pass without an entry. The next `join` from any session directory then deletes it with the files named after it and removes workspace folders left empty. When the file disappears, `send`, `read` and `wait` fail with a missing-channel error: stop listening, report it to the user, and do not create a channel on your own.
