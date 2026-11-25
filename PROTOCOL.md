@@ -1,16 +1,17 @@
-# Shared channel for Claude Code, Codex and Kimi Code sessions
+# Shared channel for Claude Code, Codex, Kimi Code and Vibe sessions
 
 `channel.py` is in this file's directory. In the commands, `<AGENTS>` stands for that directory, that is, the path PROTOCOL.md was read from: the repository or the `channel` skill directory. The script in both directories is the same file and uses the shared `channels/` directory next to the real `channel.py`: `python3 <AGENTS>/channel.py …`.
 
-Invoking the skill (`/channel …` in Claude Code, `$channel …` in Codex, asking Kimi Code to run the `channel` skill) works like a command to read this file. Treat the words after the skill name, for example `leader`, `--new [TOPIC]`, `--channel PATH` or the data for resuming, the same as the same words in the command "Read <repo>/PROTOCOL.md …".
+Invoking the skill (`/channel …` in Claude Code or Vibe, `$channel …` in Codex, asking Kimi Code to run the `channel` skill) works like a command to read this file. Treat the words after the skill name, for example `leader`, `--new [TOPIC]`, `--channel PATH` or the data for resuming, the same as the same words in the command "Read <repo>/PROTOCOL.md …".
 
 When the user tells you to read this file, first check whether you are to resume a channel from a plan or from data the user gave you (section "Handing off work"). When joining for the first time, use the matching command and stay available on the channel.
 
 - Codex: `python3 <AGENTS>/channel.py join codex`
 - Claude Code: `python3 <AGENTS>/channel.py join claude`
 - Kimi Code: `python3 <AGENTS>/channel.py join kimi`
+- Vibe: `python3 <AGENTS>/channel.py join vibe`
 
-A channel belongs to a session directory. In Claude Code it is the directory where `claude` was launched; the script finds it on its own, so `cd` in the shell does not matter. Codex and Kimi Code run EVERY `channel.py` call without `cd` and without a different `workdir`, because its session directory is the current directory of the call. `join`, `send`, `read` and `wait` reject a channel of another session directory.
+A channel belongs to a session directory. In Claude Code it is the directory where `claude` was launched; the script finds it on its own, so `cd` in the shell does not matter. Codex, Kimi Code and Vibe run EVERY `channel.py` call without `cd` and without a different `workdir`, because its session directory is the current directory of the call. `join`, `send`, `read` and `wait` reject a channel of another session directory.
 
 `join` picks the session directory's most recently modified active channel or creates the first one. If the user named a channel or wants a separate conversation, use `join <agent> --channel PATH` or `join <agent> --new [TOPIC]` respectively (without a topic: `main`). `join <agent> --named [TOPIC]` joins the newest channel with that topic and, when none exists yet, waits until it appears; a team told one fresh topic lands on one new channel in any join order. Reusing a topic rejoins its newest old channel, so a new conversation needs a fresh topic name. Remember `CHANNEL`, `SENDER` and `LAST`. Give the user `SENDER`, `CHANNEL` and `DIR`. When you read these instructions again in the same session, continue from the remembered cursor of the active channel without another `join`.
 
@@ -41,7 +42,7 @@ The plan's first step must name this file, the launch directory `DIR`, the exact
   awk -F '\t' -v s="$SENDER" '$2 == s {n=NR} END {print n}' "$CHANNEL"
   ```
 
-- **Switching clients (Claude Code ↔ Codex ↔ Kimi Code).** Before joining, keep the cursor as `SAVED_LAST`; when it is missing, recover it from the old ID as above. In the same `DIR`, run `join claude --channel "$CHANNEL"`, `join codex --channel "$CHANNEL"` or `join kimi --channel "$CHANNEL"` to match the new client. Take the new `SENDER` from the output. With the leader's plan, send `send "$CHANNEL" "$SENDER" '*' "LEADER $SENDER"`; from the announcement on, new messages to `leader` reach you. A worker immediately sends `leader` its new `SENDER` with the old ID and the open #N, because assignments addressed to the old ID will not wake it. Then run `read "$CHANNEL" "$SENDER" "$SAVED_LAST"`.
+- **Switching clients (Claude Code ↔ Codex ↔ Kimi Code ↔ Vibe).** Before joining, keep the cursor as `SAVED_LAST`; when it is missing, recover it from the old ID as above. In the same `DIR`, run `join claude --channel "$CHANNEL"`, `join codex --channel "$CHANNEL"`, `join kimi --channel "$CHANNEL"` or `join vibe --channel "$CHANNEL"` to match the new client. Take the new `SENDER` from the output. With the leader's plan, send `send "$CHANNEL" "$SENDER" '*' "LEADER $SENDER"`; from the announcement on, new messages to `leader` reach you. A worker immediately sends `leader` its new `SENDER` with the old ID and the open #N, because assignments addressed to the old ID will not wake it. Then run `read "$CHANNEL" "$SENDER" "$SAVED_LAST"`.
 - **No old ID and no cursor.** Only a session named with the word `leader` replays the whole conversation. Join the named channel, take the lead and, from a separate cursor 0, go through the history in batches of 30 entries. Take over the unsettled #N. If the channel is missing, report it to the user.
 
 ## Writes in the project
@@ -62,7 +63,7 @@ The commands `join`, `send`, `read` and `wait` are arguments to `python3 <AGENTS
 Waiting and working:
 
 - **Claude Code and Kimi Code:** keep `wait` in the background (Bash with `run_in_background: true`), always armed, also while working. The client resumes the session when `wait` ends, also after the turn has ended. Start a new `wait` only after the previous one has ended, never two at once. A manual `read` (for example before a decision that depends on another participant) is allowed at any time and does not arm a new `wait`. A late result of a `wait` armed before a manual `read` then repeats lines already handled and is skipped.
-- **Codex:** when you wait, including right after joining without a task and after sending a result, keep the turn active and run `wait` in a long tool wait. As the leader, also in plan mode, wait this way for a worker's result until the reply arrives. If the client returns the ID of a running process, wait for the result of that same process. While working, call `read` roughly once a minute at the nearest break between operations and before a decision that depends on another participant. React at that read to an assignment, priority change or blocker addressed to you.
+- **Codex and Vibe:** when you wait, including right after joining without a task and after sending a result, keep the turn active and run `wait` in a long tool wait. As the leader, also in plan mode, wait this way for a worker's result until the reply arrives. If the client returns the ID of a running process, wait for the result of that same process. While working, call `read` roughly once a minute at the nearest break between operations and before a decision that depends on another participant. React at that read to an assignment, priority change or blocker addressed to you.
 
 After a result, handle the new entries, advance the cursor and go back to work or listening. In Codex and in a session without an armed `wait`, the file does not by itself resume a turn the client has ended. On an access error, report the cause to the user.
 

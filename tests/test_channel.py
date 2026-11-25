@@ -258,22 +258,24 @@ class ChannelTests(unittest.TestCase):
                 self.assertEqual([row.split("\t")[-1] for row in recovered.splitlines()[:-1]],
                                  [message, "follow-up"])
 
-    def test_kimi_uses_cwd_as_session_dir(self):
-        kimi = self.join("kimi", "--channel", self.channel)["SENDER"]
-        self.assertTrue(kimi.startswith("kimi-"))
-        self.send(kimi, "leader", "kimi result")
-        self.send(self.first, kimi, "kimi reply")
-        last_own = subprocess.check_output(
-            ["awk", "-F", r"\t", "-v", f"s={kimi}",
-             "$2 == s {n=NR} END {print n}", self.channel], text=True)
-        read = self.cli("read", self.channel, kimi, int(last_own) - 1).stdout
-        self.assertIn("kimi result", read)
-        self.assertIn("kimi reply", read)
-        elsewhere = self.directory / "elsewhere"
-        elsewhere.mkdir()
-        result = self.cli("read", self.channel, kimi, 0, cwd=elsewhere, check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("another session directory", result.stderr)
+    def test_cwd_clients_use_cwd_as_session_dir(self):
+        for agent in ("kimi", "vibe"):
+            with self.subTest(agent=agent):
+                sender = self.join(agent, "--channel", self.channel)["SENDER"]
+                self.assertTrue(sender.startswith(f"{agent}-"))
+                self.send(sender, "leader", f"{agent} result")
+                self.send(self.first, sender, f"{agent} reply")
+                last_own = subprocess.check_output(
+                    ["awk", "-F", r"\t", "-v", f"s={sender}",
+                     "$2 == s {n=NR} END {print n}", self.channel], text=True)
+                read = self.cli("read", self.channel, sender, int(last_own) - 1).stdout
+                self.assertIn(f"{agent} result", read)
+                self.assertIn(f"{agent} reply", read)
+                elsewhere = self.directory / f"elsewhere-{agent}"
+                elsewhere.mkdir()
+                result = self.cli("read", self.channel, sender, 0, cwd=elsewhere, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("another session directory", result.stderr)
 
     @unittest.skipUnless(Path("/proc/self/cwd").exists(), "Claude session lookup requires Linux")
     def test_switch_client_uses_saved_cursor(self):
