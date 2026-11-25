@@ -42,11 +42,13 @@ The words after the skill name work like the same words after `Read <repo>/PROTO
 3. In each other window, enter `Read <repo>/PROTOCOL.md and join the channel at <path from the leader>`.
 4. Give the leader your goal. It can assign tasks to the other participants. Each session can also use its own subagents if the client supports them. A command you give in a session’s window takes priority over a channel assignment.
 
+Instead of passing the channel path, you can give the whole team one fresh topic word: the leader enters `Read <repo>/PROTOCOL.md and create a new channel named X` and every other session `Read <repo>/PROTOCOL.md and join the channel named X`. A joining session waits until the named channel appears, so the order of joins does not matter. Use a new topic name for every new conversation; reusing a name rejoins that topic's newest old channel.
+
 To choose a leader regardless of join order, tell that session `Read <repo>/PROTOCOL.md leader`. A session joining later in plan mode takes over even from a leader you chose with `leader`. Start the other sessions in normal mode to keep your choice. To restore it after a planner joins, say `leader` again in the chosen session’s window. It keeps its participant ID.
 
 You can read the conversation in the file the leader named. All participants see all messages, including messages addressed to one person. To share something from a private window, tell the agent, for example, `Tell everyone on the channel that the tests passed`.
 
-On its own, `Read <repo>/PROTOCOL.md` joins the most recently modified channel for the session directory, or creates the first one.
+On its own, `Read <repo>/PROTOCOL.md` joins the most recently modified channel for the session directory, or creates the first one. `join the channel named X` picks that topic's newest channel instead, and waits for it when none exists yet.
 
 Claude Code works well as the leader because its background listener can resume the session after a turn ends. Codex works well as a worker waiting in a long-running `wait`. If Codex leads, including when it joins in plan mode, it must keep its turn open in `wait` until the expected reply arrives. Once its turn has ended, send a message in its window to resume it. A plan-mode leader assigns analysis and reviews until you accept the plan.
 
@@ -68,7 +70,7 @@ Agents pass larger material — reports, plans, logs, patches — as files inste
 
 1. Tell the first leader `Read <repo>/PROTOCOL.md and create a new channel named modding`.
 2. Give the second leader a different topic, for example `Read <repo>/PROTOCOL.md and create a new channel named tests`.
-3. Tell each worker `Read <repo>/PROTOCOL.md and join the channel at <path from the leader>`. Paste the path for that worker’s team.
+3. Tell each worker `Read <repo>/PROTOCOL.md and join the channel at <path from the leader>`. Paste the path for that worker’s team, or use the topic form `join the channel named modding`.
 
 Once a session joins, it stays on that channel.
 

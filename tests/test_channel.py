@@ -213,6 +213,33 @@ class ChannelTests(unittest.TestCase):
         self.join("codex", "--channel", self.channel)
         self.assertTrue(shared.exists())
 
+    def test_named_join_waits_for_a_fresh_topic(self):
+        # An old channel exists in this directory; a fresh topic must not land on it.
+        worker = subprocess.Popen([sys.executable, self.script, "join", "codex", "--named", "fresh"],
+                                  cwd=self.directory, env=self.env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self.reap, worker)
+        time.sleep(2)
+        self.assertIsNone(worker.poll())  # Still waiting instead of joining the old channel.
+        leader = self.join("codex", "--new", "fresh")
+        out, err = worker.communicate(timeout=5)
+        self.assertEqual(worker.returncode, 0, err)
+        joined = dict(line.split("=", 1) for line in out.splitlines()
+                      if line.startswith(("CHANNEL=", "SENDER=")))
+        self.assertEqual(joined["CHANNEL"], leader["CHANNEL"])
+
+    def test_named_join_picks_the_existing_topic(self):
+        joined = self.join("codex", "--named", "test")  # setUp created this topic
+        self.assertEqual(Path(joined["CHANNEL"]), self.channel)
+        main = self.join("codex", "--new")  # The topic defaults to main, also for --named.
+        again = self.join("codex", "--named")
+        self.assertEqual(Path(again["CHANNEL"]), Path(main["CHANNEL"]))
+
+    def test_named_join_matches_the_exact_topic(self):
+        self.join("codex", "--new", "test-x")  # Newer, and its name starts with test-.
+        joined = self.join("codex", "--named", "test")
+        self.assertEqual(Path(joined["CHANNEL"]), self.channel)
+
     def test_close_is_not_a_command(self):
         result = self.cli("close", self.channel, check=False)
         self.assertEqual(result.returncode, 2)

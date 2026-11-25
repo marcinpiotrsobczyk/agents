@@ -205,7 +205,14 @@ def choose(args, folder, directory):
         if path not in active:
             raise SystemExit(f"The named channel is not active in this session directory: {directory}")
         return path
-    if args.new or not active:
+    if args.named is not None:
+        # The topic of <topic>-<12 hex>.txt is the name minus the last 17 characters.
+        active = [path for path in active if path.name[:-17] == args.named]
+        while not active:  # The leader's --new may still be on its way; a fresh topic matches nothing old.
+            time.sleep(1)
+            active = [path for path in folder.glob("*.txt")
+                      if CHANNEL_NAME.fullmatch(path.name) and path.name[:-17] == args.named]
+    elif args.new or not active:
         return None
 
     def recency(path):
@@ -292,6 +299,7 @@ p = commands.add_parser("join")
 p.add_argument("agent", choices=["claude", "codex", "kimi"])
 g = p.add_mutually_exclusive_group()
 g.add_argument("--new", metavar="TOPIC", nargs="?", const="main", type=token)
+g.add_argument("--named", metavar="TOPIC", nargs="?", const="main", type=token)
 g.add_argument("--channel", metavar="CHANNEL", type=Path)
 for action in ["send", "read", "wait"]:
     p = commands.add_parser(action)
