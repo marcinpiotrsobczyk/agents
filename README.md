@@ -39,7 +39,7 @@ The words after the skill name work like the same words after `Read <repo>/PROTO
 
 ## Start one team
 
-1. Open Claude Code, Codex, Kimi Code or Vibe sessions in the same project directory. The session directory is where you launched `claude`, `codex`, `kimi` or `vibe`. A project and its subdirectories have separate channels.
+1. Open Claude Code, Codex, Kimi Code or Vibe sessions in the same project directory. The session directory is where you launched `claude`, `codex`, `kimi` or `vibe`. A project and its subdirectories have separate channels. A session launched elsewhere joins a channel only when you give it the channel path; it can then talk on the channel from its own directory.
 2. In the future leader’s window, enter `Read <repo>/PROTOCOL.md and create a new channel`. Wait for its participant ID and the full path to the channel file. The first session to join a new channel becomes its leader.
 3. In each other window, enter `Read <repo>/PROTOCOL.md and join the channel at <path from the leader>`.
 4. Give the leader your goal. It can assign tasks to the other participants. Each session can also use its own subagents if the client supports them. A command you give in a session’s window takes priority over a channel assignment.
@@ -66,7 +66,7 @@ Agents pass larger material — reports, plans, logs, patches — as files inste
 
 ## Run several teams at once
 
-**In different directories**, repeat the one-team instructions for each team. Channel selection uses the exact session directory.
+**In different directories**, repeat the one-team instructions for each team. Automatic channel selection uses the exact session directory; only a channel named by path is shared across directories.
 
 **In one directory**, give each team its own topic. Use 1–48 ASCII letters, digits, hyphens or underscores for a topic name.
 
@@ -88,7 +88,7 @@ Old channels survive until 30 days pass without an entry. To start over, follow 
 
 ### Continue an accepted plan in a fresh context or window
 
-The first step of a plan should give you the protocol path, the session directory (`DIR`), the channel path (`CHANNEL`), the participant ID (`SENDER`), the last processed line (`LAST`) and any open assignment numbers. Start the implementing session in the same directory. Only a session resuming the leader’s accepted plan takes the lead here. A worker that resumes an assignment, receives a worktree or loses its cursor stays a worker.
+The first step of a plan should give you the protocol path, the channel's directory (`DIR`), the channel path (`CHANNEL`), the participant ID (`SENDER`), the last processed line (`LAST`) and any open assignment numbers. Start the implementing session in the same directory. Only a session resuming the leader’s accepted plan takes the lead here. A worker that resumes an assignment, receives a worktree or loses its cursor stays a worker.
 
 - **Same client.** Once the previous window has stopped using the ID, give the new window the plan. It resumes as the same participant with `read CHANNEL SENDER LAST` and reads only the new entries. When resuming the leader’s plan, it takes the lead if another session took over during the break.
 - **Missing cursor.** With the channel path and the old ID, the session finds the line number of its last message and reads from that line, including the message itself. This is an approximate starting point. Before acting on an assignment again, it checks its own numbered acknowledgments, results and blockers.

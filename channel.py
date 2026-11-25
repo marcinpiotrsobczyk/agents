@@ -196,15 +196,21 @@ def create(folder, topic, directory, record):
     return draft.rename(folder / name)
 
 
-def choose(args, folder, directory):
+def channel_path(value):
+    """Resolve a CHANNEL argument; any session directory's channel qualifies, a draft or shared file does not."""
+    path = value.resolve()
+    if path.parent.parent != ROOT or path.suffix != ".txt" or not CHANNEL_NAME.fullmatch(path.name):
+        raise SystemExit("Expected the CHANNEL path returned by join.")
+    return path
+
+
+def choose(args, folder):
     """Return the channel to join, or None to create one."""
+    if args.channel:
+        # Named explicitly, a channel of another session directory is joined too; opened() reports a missing one.
+        return channel_path(args.channel)
     # Shared files may end in .txt too; only real channel names count.
     active = [path for path in folder.glob("*.txt") if CHANNEL_NAME.fullmatch(path.name)]
-    if args.channel:
-        path = args.channel.resolve()
-        if path not in active:
-            raise SystemExit(f"The named channel is not active in this session directory: {directory}")
-        return path
     if args.named is not None:
         # The topic of <topic>-<12 hex>.txt is the name minus the last 17 characters.
         active = [path for path in active if path.name[:-17] == args.named]
@@ -231,7 +237,7 @@ def join(args):
     sender = f"{args.agent}-{uuid4().hex[:12]}"
     record = entry(sender, "*", "JOIN")
     for attempt in (1, 2):
-        path = choose(args, folder, directory)
+        path = choose(args, folder)
         if path is None:
             path = create(folder, args.new or "main", directory, record)
             with opened(path, False) as stream:
@@ -246,6 +252,10 @@ def join(args):
             # A concurrent join's expire() deleted the chosen channel.
             if attempt == 2:
                 raise
+    # DIR is the project the channel serves: the directory recorded when it was created.
+    header = rows[0].rstrip("\n") if rows else ""
+    if header.startswith("# cwd = "):
+        directory = header[len("# cwd = "):]
     print(f"CHANNEL={path}\nSENDER={sender}\nDIR={directory}")
     show(deque(enumerate(rows, 1), maxlen=20), 0)
 
@@ -268,12 +278,7 @@ def wait(path, sender, last):
 
 
 def operate(args):
-    path = args.channel.resolve()
-    if path.parent.parent != ROOT or path.suffix != ".txt":
-        raise SystemExit("Expected the CHANNEL path returned by join.")
-    directory = session_dir(args.sender.split("-")[0])
-    if path.parent != workspace(directory):
-        raise SystemExit(f"The channel belongs to another session directory; this session's directory is {directory}")
+    path = channel_path(args.channel)
     if args.action == "wait":
         return wait(path, args.sender, args.last)
     with opened(path, args.action == "send") as stream:

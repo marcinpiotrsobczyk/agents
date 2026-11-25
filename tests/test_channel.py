@@ -47,7 +47,7 @@ class ChannelTests(unittest.TestCase):
     def join(self, agent, *args, cwd=None):
         lines = self.cli("join", agent, *args, cwd=cwd).stdout.splitlines()
         return dict(line.split("=", 1) for line in lines
-                    if line.startswith(("CHANNEL=", "SENDER=", "LAST=")))
+                    if line.startswith(("CHANNEL=", "SENDER=", "DIR=", "LAST=")))
 
     def send(self, sender, recipient, message):
         self.cli("send", self.channel, sender, recipient, message)
@@ -273,9 +273,59 @@ class ChannelTests(unittest.TestCase):
                 self.assertIn(f"{agent} reply", read)
                 elsewhere = self.directory / f"elsewhere-{agent}"
                 elsewhere.mkdir()
-                result = self.cli("read", self.channel, sender, 0, cwd=elsewhere, check=False)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("another session directory", result.stderr)
+                read = self.cli("read", self.channel, sender, 0, cwd=elsewhere).stdout
+                self.assertIn(f"{agent} reply", read)
+
+    def test_join_channel_of_another_session_directory(self):
+        elsewhere = self.directory / "elsewhere"
+        elsewhere.mkdir()
+        joined = self.join("codex", "--channel", self.channel, cwd=elsewhere)
+        self.assertEqual(Path(joined["CHANNEL"]), self.channel)
+        self.assertEqual(joined["DIR"], str(self.directory))  # The channel's project, not the caller's.
+        self.cli("send", self.channel, joined["SENDER"], "leader", "from elsewhere", cwd=elsewhere)
+        self.assertEqual(self.records()[-1][1:], [joined["SENDER"], self.first, "from elsewhere"])
+        self.send(self.first, joined["SENDER"], "reply")
+        last = len(self.records())
+        reply = self.cli("wait", self.channel, joined["SENDER"], last - 1, cwd=elsewhere).stdout
+        self.assertIn(f"\t{joined['SENDER']}\treply\n", reply)
+        # Without --channel, a join still picks only its own session directory's channels.
+        own = self.join("codex", cwd=elsewhere)
+        self.assertNotEqual(Path(own["CHANNEL"]), self.channel)
+        self.assertEqual(own["DIR"], str(elsewhere))
+
+    def test_channel_argument_must_name_a_channel(self):
+        shared = self.channel.with_name(self.channel.stem + ".notes.txt")
+        shared.write_text("not a channel\n")
+        draft = self.channel.with_name(self.channel.name + ".part")
+        draft.write_text("draft\n")
+        outside = self.directory / self.channel.name
+        shutil.copyfile(self.channel, outside)
+        for path in (shared, draft, outside):
+            with self.subTest(path=path.name):
+                before = path.read_bytes()
+                for args in (("join", "codex", "--channel", path), ("send", path, self.worker, "*", "x"),
+                             ("read", path, self.worker, 0)):
+                    result = self.cli(*args, check=False)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Expected the CHANNEL path", result.stderr)
+                self.assertEqual(path.read_bytes(), before)
+
+    @unittest.skipUnless(Path("/proc/self/cwd").exists(), "Claude session lookup requires Linux")
+    def test_claude_joins_channel_of_another_session_directory(self):
+        elsewhere = self.directory / "claude-elsewhere"
+        elsewhere.mkdir()
+        # A live process whose startup directory is not the channel's.
+        with subprocess.Popen([sys.executable, "-c", "input()"], cwd=elsewhere,
+                              stdin=subprocess.PIPE) as claude:
+            try:
+                self.env["CLAUDE_PID"] = str(claude.pid)
+                joined = self.join("claude", "--channel", self.channel)
+                self.assertEqual(joined["DIR"], str(self.directory))
+                self.cli("send", self.channel, joined["SENDER"], "*", "hello")
+                read = self.cli("read", self.channel, joined["SENDER"], int(joined["LAST"])).stdout
+                self.assertIn(f"\t{joined['SENDER']}\t*\thello\n", read)
+            finally:
+                claude.terminate()
 
     @unittest.skipUnless(Path("/proc/self/cwd").exists(), "Claude session lookup requires Linux")
     def test_switch_client_uses_saved_cursor(self):
