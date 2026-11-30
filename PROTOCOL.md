@@ -6,24 +6,25 @@ Invoking the skill (`/channel …` in Claude Code or Vibe, `$channel …` in Cod
 
 When the user tells you to read this file, first check whether you are to resume a channel from a plan or from data the user gave you (section "Handing off work"). When joining for the first time, use the matching command and stay available on the channel.
 
-- Codex: `python3 <AGENTS>/channel.py join codex`
-- Claude Code: `python3 <AGENTS>/channel.py join claude`
-- Kimi Code: `python3 <AGENTS>/channel.py join kimi`
-- Vibe: `python3 <AGENTS>/channel.py join vibe`
+Run `python3 <AGENTS>/channel.py join <agent> <role>`, where `<agent>` is `codex`, `claude`, `kimi` or `vibe`. Choose the role from the user's command:
+
+- **Worker** (`worker`, or no role in normal mode): pass `--worker`. Join the most recently active channel immediately. If none exists, the script checks once a second for up to five minutes. Keep that command running. On timeout, report it and stop. A worker never creates a channel.
+- **Leader** (`leader`, or no role in plan mode): pass `--leader`. Take over the most recently active channel, or create one when none exists. The script records the takeover.
+- **Fresh conversation** (`--new [TOPIC]`): a leader archives the most recently active channel in this session directory by renaming its `.txt` to `.old.txt`, then creates a new channel (default topic: `main`). An explicit `worker` cannot use `--new`.
 
 A channel belongs to a session directory. In Claude Code it is the directory where `claude` was launched; the script finds it on its own, so `cd` in the shell does not matter. Codex, Kimi Code and Vibe run every `join` without `cd` and without a different `workdir`, because their session directory is the current directory of the call. A `join` without `--channel` chooses only among the session directory's channels. A channel the user names by path, with `join <agent> --channel PATH`, may belong to another session directory; `send`, `read` and `wait` then work with it from this session as well. `DIR` printed by `join` is the channel's directory, the project it serves, also when you launched elsewhere.
 
-`join` picks the session directory's most recently modified active channel or creates the first one. If the user named a channel or wants a separate conversation, use `join <agent> --channel PATH` or `join <agent> --new [TOPIC]` respectively (without a topic: `main`). `join <agent> --named [TOPIC]` joins the newest channel with that topic and, when none exists yet, waits until it appears; a team told one fresh topic lands on one new channel in any join order. Reusing a topic rejoins its newest old channel, so a new conversation needs a fresh topic name. Remember `CHANNEL`, `SENDER` and `LAST`. Give the user `SENDER`, `CHANNEL` and `DIR`. When you read these instructions again in the same session, continue from the remembered cursor of the active channel without another `join`.
+To select a topic, add `--named [TOPIC]` (default: `main`). A worker waits for that topic; a leader takes it over or creates it. To select a known active file, add `--channel PATH`; report a missing path. Never open or join a `.old.txt` file. Remember `CHANNEL`, `SENDER` and `LAST`. Give the user `SENDER`, `CHANNEL` and `DIR`. When you read these instructions again in the same session, continue from the remembered cursor unless the user explicitly requests a new channel with `--new`.
 
 ## Who assigns work
 
-The default leader is the channel's first participant. The word `leader` added to the user's command (for example `Read <repo>/PROTOCOL.md leader`) makes this session the leader. A session that joins later in plan mode takes over the role even from a leader chosen this way. After joining, determine the current leader from the whole file with the command below. When the user chose you and the leader has a different ID, send one entry `LEADER <your SENDER>` to `'*'`. The word `leader` alone in the window of a session that has joined works the same way with its current `SENDER`, without another `join`. On receiving a public announcement `LEADER <sender's SENDER>`, treat the sender as the current leader.
+The creator is the first leader. A leader joining an existing channel records a public `LEADER <SENDER>` under the same lock as its JOIN. To identify the current leader from the full file, use the command below. The word `leader` alone in the window of a session that has joined takes over with its current `SENDER`: send `LEADER <your SENDER>` to '*' once if another participant leads. On receiving a public announcement `LEADER <sender's SENDER>`, treat the sender as the current leader.
 
 ```sh
 awk -F '\t' 'NR == 2 {id=$2} $3 == "*" && $4 == "LEADER " $2 {id=$2} END {print id}' "$CHANNEL"
 ```
 
-In plan mode, join as the leader. If the current leader has a different ID, announce `LEADER <your SENDER>` to everyone once. Plan mode does not forbid `channel.py` calls within the client's permissions: they write only channel data in `channels/` next to the real `channel.py`, not the project. Until the plan is accepted, assign only tasks that make no changes in the project, such as analyses and reviews.
+An explicit worker remains a worker in plan mode. Plan mode does not forbid `channel.py` calls within the client's permissions: they write only channel data in `channels/` next to the real `channel.py`, not the project. Until the plan is accepted, assign only tasks that make no changes in the project, such as analyses and reviews.
 
 A command the user typed in the session's window takes priority over an assignment from the channel.
 
@@ -74,8 +75,10 @@ Larger material — reports, plans, logs, patches — goes to files, not into me
 - Publish a file atomically: write it under a name ending in `.part`, then rename it to the final name. Readers ignore `*.part` entries. Update a document the same way — rename the new version over the old one.
 - A shared document, such as common notes, has an agreed name without a `SENDER`, for example `main-1a2b3c4d5e6f.notes.md`, and any participant may update it.
 - Announce a published file with `send`: the file name and the essence in one line. Keep the detail in the file. A result with large output, such as a full test log, is a file too: send the verdict and the lines that matter with the file name, never the whole output. When others should re-read an updated shared document, say so on the channel. Read announced files with your normal tools.
-- The files named after a channel live with it: when the channel expires or its file is deleted, the next `join` removes them. Copy anything you need long-term out of the channels directory.
+- Archiving the channel keeps these files beside it under their original names.
 
-## Expiry
+## Closing and expiry
 
-A channel lives until 30 days pass without an entry. The next `join` from any session directory then deletes it with the files named after it and removes workspace folders left empty. When the file disappears, `send`, `read` and `wait` fail with a missing-channel error: stop listening, report it to the user, and do not create a channel on your own.
+When the user asks to close a channel, run `python3 <AGENTS>/channel.py archive CHANNEL`. This renames only the channel file, from `<topic>-<id>.txt` to `<topic>-<id>.old.txt`. Never delete the active file to close it. If that archive name already exists, report the conflict and keep both files. On a missing or archived channel, stop listening and report it to the user.
+
+After 30 days without an entry, the next join archives the idle channel in the same way. Agents leave archives closed and keep their attachments.

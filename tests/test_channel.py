@@ -131,7 +131,7 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(self.records()[-1][2:], [self.worker, "result"])
 
     def test_send_to_deleted_or_replaced_channel_writes_nothing(self):
-        # Changed while send waits for the lock: replaced by another file, or deleted as expire() does it.
+        # Changed while send waits for the lock: replaced by another file, or deleted externally.
         replacement = self.directory / "replacement.txt"
         shutil.copyfile(self.channel, replacement)
         before = self.channel.read_bytes()
@@ -167,16 +167,17 @@ class ChannelTests(unittest.TestCase):
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn(MISSING, err)
 
-    def test_join_expires_idle_channels(self):
+    def test_join_archives_idle_channels(self):
         now = time.time()
         recent_dir, joiner_dir = self.directory / "recent", self.directory / "joiner"
         recent_dir.mkdir()
         joiner_dir.mkdir()
-        recent = Path(self.join("codex", cwd=recent_dir)["CHANNEL"])
+        recent = Path(self.join("codex", "--leader", cwd=recent_dir)["CHANNEL"])
         for path, days in ((self.channel, 31), (recent, 29)):
             os.utime(path, (now - days * 86400,) * 2)
-        created = Path(self.join("codex", cwd=joiner_dir)["CHANNEL"])
-        self.assertFalse(self.channel.parent.exists())
+        created = Path(self.join("codex", "--leader", cwd=joiner_dir)["CHANNEL"])
+        self.assertFalse(self.channel.exists())
+        self.assertTrue(self.channel.with_suffix(".old.txt").exists())
         self.assertTrue(recent.exists())
         self.assertEqual(list(created.parent.iterdir()), [created])
 
@@ -184,22 +185,23 @@ class ChannelTests(unittest.TestCase):
         now = time.time()
         keeper_dir = self.directory / "keeper"
         keeper_dir.mkdir()
-        kept = Path(self.join("codex", cwd=keeper_dir)["CHANNEL"])
+        kept = Path(self.join("codex", "--leader", cwd=keeper_dir)["CHANNEL"])
         kept_shared = kept.with_name(kept.stem + ".notes.md")
         kept_shared.write_text("shared\n")
         orphan_dir = self.directory / "orphan"
         orphan_dir.mkdir()
-        orphan = Path(self.join("codex", cwd=orphan_dir)["CHANNEL"])
+        orphan = Path(self.join("codex", "--leader", cwd=orphan_dir)["CHANNEL"])
         orphan.with_name(orphan.stem + ".notes.md").write_text("shared\n")
         orphan.unlink()  # Ended by hand, its shared files left behind.
         self.channel.with_name(self.channel.stem + ".report.md").write_text("shared\n")
         os.utime(self.channel, (now - 31 * 86400,) * 2)
         joiner_dir = self.directory / "joiner"
         joiner_dir.mkdir()
-        self.join("codex", cwd=joiner_dir)
+        self.join("codex", "--leader", cwd=joiner_dir)
         self.assertTrue(kept.exists())
         self.assertTrue(kept_shared.exists())
-        self.assertFalse(self.channel.parent.exists())
+        self.assertTrue(self.channel.with_suffix(".old.txt").exists())
+        self.assertTrue(self.channel.with_name(self.channel.stem + ".report.md").exists())
         self.assertFalse(orphan.parent.exists())
 
     def test_shared_files_are_not_channels(self):
@@ -236,15 +238,81 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(Path(again["CHANNEL"]), Path(main["CHANNEL"]))
 
     def test_named_join_matches_the_exact_topic(self):
-        self.join("codex", "--new", "test-x")  # Newer, and its name starts with test-.
+        self.join("codex", "--leader", "--named", "test-x")  # Newer, and its name starts with test-.
         joined = self.join("codex", "--named", "test")
         self.assertEqual(Path(joined["CHANNEL"]), self.channel)
 
-    def test_close_is_not_a_command(self):
-        result = self.cli("close", self.channel, check=False)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("invalid choice: 'close'", result.stderr)
-        self.assertTrue(self.channel.exists())
+    def test_leader_takes_over_then_rotates_only_the_active_channel(self):
+        leader = self.join("codex", "--leader")
+        self.assertEqual(leader["CHANNEL"], str(self.channel))
+        self.send(self.worker, "leader", "ready")
+        self.assertEqual(self.records()[-1][2], leader["SENDER"])
+        before = self.channel.read_bytes()
+        plan = self.channel.with_suffix(".plan.md")
+        plan.write_text("plan")
+        replacement = Path(self.join("codex", "--leader", "--new", "fresh")["CHANNEL"])
+        self.assertFalse(self.channel.exists())
+        self.assertEqual(self.channel.with_suffix(".old.txt").read_bytes(), before)
+        self.assertEqual(self.join("kimi", "--worker")["CHANNEL"], str(replacement))
+        self.assertEqual(plan.read_text(), "plan")
+        self.assertEqual(replacement.read_text().splitlines()[1].split("\t")[3], "JOIN")
+        self.cli("archive", replacement)
+        self.assertFalse(replacement.exists())
+        self.assertEqual(len(list(replacement.parent.glob("*.old.txt"))), 2)
+        self.assertIn(MISSING, self.cli("wait", replacement, leader["SENDER"], 0, check=False).stderr)
+
+    def test_archive_collision_preserves_both_files_and_blocks_rotation(self):
+        target = self.channel.with_suffix(".old.txt")
+        target.write_text("previous archive")
+        active = self.channel.read_bytes()
+        for args in (("archive", self.channel), ("join", "codex", "--new")):
+            result = self.cli(*args, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Archive already exists", result.stderr)
+            self.assertEqual(target.read_text(), "previous archive")
+            self.assertEqual(self.channel.read_bytes(), active)
+            self.assertEqual(set(self.channel.parent.iterdir()), {self.channel, target})
+
+    def test_worker_times_out_after_five_minutes_with_only_archives(self):
+        self.cli("archive", self.channel)
+        # Drive the real CLI with a virtual monotonic clock in the subprocess.
+        launcher = """
+import runpy, sys, time
+elapsed = 0
+def sleep(seconds):
+    global elapsed
+    assert 0 < seconds <= 1
+    elapsed += seconds
+time.sleep = sleep
+time.monotonic = lambda: elapsed
+sys.argv = sys.argv[1:]
+try:
+    runpy.run_path(sys.argv[0], run_name="__main__")
+finally:
+    print(elapsed)
+"""
+        result = subprocess.run([sys.executable, "-c", launcher, self.script, "join", "codex", "--worker"],
+                                cwd=self.directory, capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("within 5 minutes", result.stderr)
+        self.assertEqual(float(result.stdout.strip()), 300)
+        rejected = self.cli("join", "codex", "--worker", "--new", check=False)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual(list(self.channel.parent.iterdir()), [self.channel.with_suffix(".old.txt")])
+
+    def test_waiting_worker_joins_when_two_leaders_start(self):
+        self.cli("archive", self.channel)
+        worker = self.start_at_lock("join", "codex", "--worker")
+        time.sleep(0.1)
+        self.assertIsNone(worker.poll())
+        other_leader = self.start_at_lock("join", "kimi", "--leader")
+        first = self.join("codex", "--leader")
+        expected = "CHANNEL=" + first["CHANNEL"]
+        for proc in (worker, other_leader):
+            out, err = proc.communicate(timeout=5)
+            self.assertEqual(proc.returncode, 0, err)
+            self.assertIn(expected + "\n", out)
+        self.assertEqual(len(list(self.channel.parent.glob("*.txt"))), 2)  # one active, one archive
 
     def test_missing_cursor_includes_last_own_entry(self):
         for message in ("Taking #3", "result #3", "blocker #3"):
@@ -289,7 +357,7 @@ class ChannelTests(unittest.TestCase):
         reply = self.cli("wait", self.channel, joined["SENDER"], last - 1, cwd=elsewhere).stdout
         self.assertIn(f"\t{joined['SENDER']}\treply\n", reply)
         # Without --channel, a join still picks only its own session directory's channels.
-        own = self.join("codex", cwd=elsewhere)
+        own = self.join("codex", "--leader", cwd=elsewhere)
         self.assertNotEqual(Path(own["CHANNEL"]), self.channel)
         self.assertEqual(own["DIR"], str(elsewhere))
 
@@ -300,7 +368,9 @@ class ChannelTests(unittest.TestCase):
         draft.write_text("draft\n")
         outside = self.directory / self.channel.name
         shutil.copyfile(self.channel, outside)
-        for path in (shared, draft, outside):
+        archived = self.channel.with_suffix(".old.txt")
+        archived.write_text("archive\n")
+        for path in (shared, draft, outside, archived):
             with self.subTest(path=path.name):
                 before = path.read_bytes()
                 for args in (("join", "codex", "--channel", path), ("send", path, self.worker, "*", "x"),

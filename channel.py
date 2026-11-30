@@ -15,10 +15,11 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parent / "channels"
 EXPIRY = 30 * 86400
+WORKER_WAIT = 5 * 60
 BATCH = 30
 SENDER = re.compile(r"(claude|codex|kimi|vibe)-[0-9a-f]{12}")
 LEADER = "leader"
-MISSING = "Channel is missing (expired after 30 days without entries?). Report this to the user."
+MISSING = "Channel is missing or archived. Stop listening and report this to the user."
 # A channel file is named <topic>-<12 hex>.txt; shared files are named <channel stem>.<name>.
 CHANNEL_NAME = re.compile(r"[a-zA-Z0-9_-]{1,48}-[0-9a-f]{12}\.txt(\.part)?")
 SHARED_NAME = re.compile(r"([a-zA-Z0-9_-]{1,48}-[0-9a-f]{12})\..+")
@@ -75,7 +76,7 @@ def opened(path, exclusive):
         raise Missing from None
     with open(fd, "r+b" if exclusive else "rb", buffering=0) as stream:
         fcntl.flock(stream, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
-        # expire() unlinks under the exclusive lock, so a lock acquired after it may hold a deleted inode.
+        # A queued operation may acquire the lock after another process archives or replaces the channel.
         try:
             current = os.stat(path)
         except FileNotFoundError:
@@ -147,8 +148,28 @@ def show(rows, previous):
     print(f"LAST={previous}")
 
 
+@contextmanager
+def channel_list_lock():
+    """Serialize channel selection, creation and archival across joins; never hold this while polling."""
+    ROOT.mkdir(exist_ok=True)
+    fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def archive(path):
+    """Called under both the channel-list lock and the channel's exclusive lock."""
+    target = path.with_suffix(".old.txt")
+    if os.path.lexists(target):
+        raise SystemExit(f"Archive already exists: {target}. Both files were kept.")
+    return path.rename(target)
+
+
 def expire():
-    """Delete channels without an entry for EXPIRY seconds, the files named after them and empty workspace folders."""
+    """Archive inactive conversations and clean up abandoned drafts and orphaned attachments."""
     cutoff = time.time() - EXPIRY
     # A .part draft outlives its join only if that join crashed before publishing it.
     for path in (*ROOT.glob("*/*.txt"), *ROOT.glob("*/*.part")):
@@ -159,15 +180,18 @@ def expire():
                 continue
             with opened(path, True) as stream:
                 if os.fstat(stream.fileno()).st_mtime <= cutoff:
-                    path.unlink()
+                    if path.suffix == ".part":
+                        path.unlink()
+                    elif not os.path.lexists(path.with_suffix(".old.txt")):
+                        archive(path)
         except (FileNotFoundError, Missing):
             pass
-    # A shared file without its channel file is an orphan left by an expired or hand-deleted channel.
+    # Archived conversations keep their attachments under the original names.
     for path in ROOT.glob("*/*"):
         if CHANNEL_NAME.fullmatch(path.name):
             continue
         shared = SHARED_NAME.fullmatch(path.name)
-        if shared and not path.with_name(f"{shared[1]}.txt").exists():
+        if shared and not any(path.with_name(shared[1] + suffix).exists() for suffix in (".txt", ".old.txt")):
             if path.is_symlink() or not path.is_dir():
                 path.unlink(missing_ok=True)
             else:
@@ -179,79 +203,84 @@ def expire():
             pass
 
 
-def create(folder, topic, directory, record):
-    """Publish a new channel holding the header and the creator's JOIN, so no one sees it half written."""
-    name = f"{topic}-{uuid4().hex[:12]}.txt"
-    draft = folder / f"{name}.part"
-    for attempt in (1, 2):
-        folder.mkdir(parents=True, exist_ok=True)
-        try:
-            with draft.open("xb") as stream:
-                stream.write(f"# cwd = {directory}\n".encode("utf-8") + record)
-            break
-        except FileNotFoundError:
-            # A concurrent join's expire() removed the still empty folder after mkdir.
-            if attempt == 2:
+def create(folder, topic, directory, record, previous):
+    """Stage the first entry before rotating the previous conversation."""
+    path = folder / f"{topic}-{uuid4().hex[:12]}.txt"
+    draft = path.with_suffix(".txt.part")
+    folder.mkdir(parents=True, exist_ok=True)
+    with draft.open("xb") as stream:
+        stream.write(f"# cwd = {directory}\n".encode("utf-8") + record)
+    try:
+        if previous is None:
+            return draft.rename(path)
+        with opened(previous, True):
+            archived = archive(previous)
+            try:
+                return draft.rename(path)
+            except OSError:
+                archived.rename(previous)
                 raise
-    return draft.rename(folder / name)
+    finally:
+        draft.unlink(missing_ok=True)
 
 
 def channel_path(value):
     """Resolve a CHANNEL argument; any session directory's channel qualifies, a draft or shared file does not."""
     path = value.resolve()
+    if value.name.endswith(".old.txt"):
+        raise SystemExit("Expected the CHANNEL path returned by join. This is an archive.")
     if path.parent.parent != ROOT or path.suffix != ".txt" or not CHANNEL_NAME.fullmatch(path.name):
         raise SystemExit("Expected the CHANNEL path returned by join.")
     return path
 
 
-def choose(args, folder):
-    """Return the channel to join, or None to create one."""
-    if args.channel:
-        # Named explicitly, a channel of another session directory is joined too; opened() reports a missing one.
-        return channel_path(args.channel)
-    # Shared files may end in .txt too; only real channel names count.
-    active = [path for path in folder.glob("*.txt") if CHANNEL_NAME.fullmatch(path.name)]
-    if args.named is not None:
-        # The topic of <topic>-<12 hex>.txt is the name minus the last 17 characters.
-        active = [path for path in active if path.name[:-17] == args.named]
-        while not active:  # The leader's --new may still be on its way; a fresh topic matches nothing old.
-            time.sleep(1)
-            active = [path for path in folder.glob("*.txt")
-                      if CHANNEL_NAME.fullmatch(path.name) and path.name[:-17] == args.named]
-    elif args.new or not active:
-        return None
-
-    def recency(path):
+def newest_channel(folder, topic):
+    candidates = []
+    for path in folder.glob("*.txt"):
+        if not CHANNEL_NAME.fullmatch(path.name) or path.is_symlink():
+            continue
+        if topic is not None and path.stem.rsplit("-", 1)[0] != topic:
+            continue
         try:
-            return path.stat().st_mtime_ns, path.name
+            candidates.append((path.stat().st_mtime_ns, path))
         except FileNotFoundError:
-            return -1, path.name  # Expired meanwhile; opened() reports it and join chooses again.
-
-    return max(active, key=recency)
+            continue
+    return max(candidates)[1] if candidates else None
 
 
 def join(args):
     directory = session_dir(args.agent)
     folder = workspace(directory)
-    expire()
     sender = f"{args.agent}-{uuid4().hex[:12]}"
-    record = entry(sender, "*", "JOIN")
-    for attempt in (1, 2):
-        path = choose(args, folder)
-        if path is None:
-            path = create(folder, args.new or "main", directory, record)
-            with opened(path, False) as stream:
-                rows = lines(stream)
-            break
-        try:
-            with opened(path, True) as stream:
-                stream.write(record)
-                rows = lines(stream)
-            break
-        except Missing:
-            # A concurrent join's expire() deleted the chosen channel.
-            if attempt == 2:
-                raise
+    leader = args.leader or args.new is not None
+    explicit = channel_path(args.channel) if args.channel else None
+    deadline = time.monotonic() + WORKER_WAIT
+    with channel_list_lock():
+        expire()
+    while True:
+        with channel_list_lock():
+            path = explicit or newest_channel(folder, args.named)
+            if args.new is not None or (leader and path is None):
+                path = create(folder, args.new or args.named or "main", directory, entry(sender, "*", "JOIN"), path)
+                with opened(path, False) as stream:
+                    rows = lines(stream)
+                break
+            if path is not None:
+                try:
+                    with opened(path, True) as stream:
+                        record = entry(sender, "*", "JOIN")
+                        if leader:
+                            record += entry(sender, "*", f"LEADER {sender}")
+                        stream.write(record)
+                        rows = lines(stream)
+                    break
+                except Missing:
+                    if explicit:
+                        raise
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise SystemExit("No active channel appeared within 5 minutes. Ask the leader to start one.")
+        time.sleep(min(1, remaining))
     # DIR is the project the channel serves: the directory recorded when it was created.
     header = rows[0].rstrip("\n") if rows else ""
     if header.startswith("# cwd = "):
@@ -302,10 +331,15 @@ parser = argparse.ArgumentParser()
 commands = parser.add_subparsers(dest="action", required=True)
 p = commands.add_parser("join")
 p.add_argument("agent", choices=["claude", "codex", "kimi", "vibe"])
+roles = p.add_mutually_exclusive_group()
+roles.add_argument("--worker", action="store_true", help="join an active channel, waiting up to five minutes (default)")
+roles.add_argument("--leader", action="store_true", help="take over an active channel or create one")
 g = p.add_mutually_exclusive_group()
 g.add_argument("--new", metavar="TOPIC", nargs="?", const="main", type=token)
 g.add_argument("--named", metavar="TOPIC", nargs="?", const="main", type=token)
 g.add_argument("--channel", metavar="CHANNEL", type=Path)
+p = commands.add_parser("archive", help="rename an active channel to .old.txt")
+p.add_argument("channel", metavar="CHANNEL", type=Path)
 for action in ["send", "read", "wait"]:
     p = commands.add_parser(action)
     p.add_argument("channel", metavar="CHANNEL", type=Path)
@@ -319,7 +353,13 @@ for action in ["send", "read", "wait"]:
 args = parser.parse_args()
 try:
     if args.action == "join":
+        if args.worker and args.new is not None:
+            parser.error("--new creates a channel and cannot be used with --worker")
         join(args)
+    elif args.action == "archive":
+        path = channel_path(args.channel)
+        with channel_list_lock(), opened(path, True):
+            print(archive(path))
     else:
         operate(args)
 except Missing:

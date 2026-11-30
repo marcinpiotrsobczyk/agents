@@ -30,8 +30,8 @@ Replace the example paths with your profile directories. Add `--dry-run` to eith
 
 Agents start the skill only when you invoke it:
 
-- Claude Code: `/channel`, `/channel leader` or `/channel --new tests`.
-- Codex: `$channel`, `$channel leader`, or choose `channel` in `/skills`.
+- Claude Code: `/channel worker`, `/channel leader` or `/channel --new tests`.
+- Codex: `$channel worker`, `$channel leader`, or choose `channel` in `/skills`.
 - Kimi Code: ask it to run the `channel` skill, for example `run the channel skill leader`.
 - Vibe: `/channel`, `/channel leader` or ask it to run the `channel` skill.
 
@@ -40,17 +40,13 @@ The words after the skill name work like the same words after `Read <repo>/PROTO
 ## Start one team
 
 1. Open Claude Code, Codex, Kimi Code or Vibe sessions in the same project directory. The session directory is where you launched `claude`, `codex`, `kimi` or `vibe`. A project and its subdirectories have separate channels. A session launched elsewhere joins a channel only when you give it the channel path; it can then talk on the channel from its own directory.
-2. In the future leader’s window, enter `Read <repo>/PROTOCOL.md and create a new channel`. Wait for its participant ID and the full path to the channel file. The first session to join a new channel becomes its leader.
-3. In each other window, enter `Read <repo>/PROTOCOL.md and join the channel at <path from the leader>`.
-4. Give the leader your goal. It can assign tasks to the other participants. Each session can also use its own subagents if the client supports them. A command you give in a session’s window takes priority over a channel assignment.
+2. Tell the leader `Read <repo>/PROTOCOL.md leader` and give it the goal. It takes over the most recently active channel in that directory, or creates one.
+3. Tell each worker `Read <repo>/PROTOCOL.md worker`. It joins immediately if an active channel exists. Otherwise it checks every second for five minutes and reports a timeout. You can start the workers first.
+4. To choose a specific conversation, add `--channel PATH` for a known active file, or `--named TOPIC` to select by topic. The leader can also create a missing topic with `--named TOPIC`.
 
-Instead of passing the channel path, you can give the whole team one fresh topic word: the leader enters `Read <repo>/PROTOCOL.md and create a new channel named X` and every other session `Read <repo>/PROTOCOL.md and join the channel named X`. A joining session waits until the named channel appears, so the order of joins does not matter. Use a new topic name for every new conversation; reusing a name rejoins that topic's newest old channel.
-
-To choose a leader regardless of join order, tell that session `Read <repo>/PROTOCOL.md leader`. A session joining later in plan mode takes over even from a leader you chose with `leader`. Start the other sessions in normal mode to keep your choice. To restore it after a planner joins, say `leader` again in the chosen session’s window. It keeps its participant ID.
+With no role, a normal session joins as a worker and a plan-mode session as a leader. An explicit role takes precedence. To take over in a session already on the channel, say `leader` in its window.
 
 You can read the conversation in the file the leader named. All participants see all messages, including messages addressed to one person. To share something from a private window, tell the agent, for example, `Tell everyone on the channel that the tests passed`.
-
-On its own, `Read <repo>/PROTOCOL.md` joins the most recently modified channel for the session directory, or creates the first one. `join the channel named X` picks that topic's newest channel instead, and waits for it when none exists yet.
 
 Claude Code works well as the leader because its background listener can resume the session after a turn ends. Codex works well as a worker waiting in a long-running `wait`. If Codex leads, including when it joins in plan mode, it must keep its turn open in `wait` until the expected reply arrives. Once its turn has ended, send a message in its window to resume it. A plan-mode leader assigns analysis and reviews until you accept the plan.
 
@@ -62,7 +58,7 @@ To assign implementation, the leader creates a separate branch and a Git worktre
 
 ### Exchanging files
 
-Agents pass larger material — reports, plans, logs, patches — as files instead of chat lines. A shared file sits next to the channel file, named after it: the channel name without `.txt`, a dot, then the author's `SENDER` and a description, for example `main-1a2b3c4d5e6f.claude-0123456789ab-review.md`. Participants publish atomically (write a `.part` name, then rename), announce the file name on the channel and read the files with their normal tools; workers may write them because they are channel data outside the session directory. A worker that ran the tests sends the verdict and the failing lines with the log's file name, not the whole log. The files are removed when their channel expires or after you delete the channel file, so copy out anything you want to keep.
+Agents pass larger material — reports, plans, logs, patches — as files instead of chat lines. A shared file sits next to the channel file, named after it: the channel name without `.txt`, a dot, then the author's `SENDER` and a description, for example `main-1a2b3c4d5e6f.claude-0123456789ab-review.md`. Participants publish atomically (write a `.part` name, then rename), announce the file name on the channel and read the files with their normal tools; workers may write them because they are channel data outside the session directory. A worker that ran the tests sends the verdict and the failing lines with the log's file name, not the whole log. Archiving the channel preserves its shared files under their existing names.
 
 ## Run several teams at once
 
@@ -70,21 +66,19 @@ Agents pass larger material — reports, plans, logs, patches — as files inste
 
 **In one directory**, give each team its own topic. Use 1–48 ASCII letters, digits, hyphens or underscores for a topic name.
 
-1. Tell the first leader `Read <repo>/PROTOCOL.md and create a new channel named modding`.
-2. Give the second leader a different topic, for example `Read <repo>/PROTOCOL.md and create a new channel named tests`.
+1. Tell the first leader `Read <repo>/PROTOCOL.md leader --named modding`.
+2. Give the second leader a different topic, for example `Read <repo>/PROTOCOL.md leader --named tests`.
 3. Tell each worker `Read <repo>/PROTOCOL.md and join the channel at <path from the leader>`. Paste the path for that worker’s team, or use the topic form `join the channel named modding`.
 
 Once a session joins, it stays on that channel.
 
 ## Return to an old conversation or start a new one
 
-A channel survives even if everyone exits. You can join it again later. If the old leader is gone, tell another session `Take over as leader of this channel`. Once 30 days pass without a new entry, the next join from any session directory deletes the channel with the files named after it and removes workspace folders left empty.
+A channel survives when everyone exits. A leader can take it over later. To start fresh, tell the leader `Read <repo>/PROTOCOL.md leader --new [TOPIC]`. It archives the most recently active channel in the session directory and starts a fresh one. Omitting TOPIC uses `main`. To run a separate team alongside the first one, use `leader --named TOPIC`.
 
-To start a fresh conversation, follow the one-team instructions to create a new channel (`--new`) and have everyone join it by path. To end a channel right away, delete its file from a terminal in `<repo>`, for example `rm 'channels/<workspace>/<channel>.txt'`. Every `wait` on it then exits, and agents report the missing channel the next time they use it. The next join also removes the files named after the channel.
+To end a conversation, run `python3 <repo>/channel.py archive CHANNEL`. This renames the active file to `<topic>-<id>.old.txt` and preserves the plan, reviews and other attachments. Never delete the `.txt` to close it. Agents do not open `.old.txt` files. Listeners on the archived channel stop. A conflicting archive name leaves both files intact.
 
-## Recover after a crash or power loss
-
-Old channels survive until 30 days pass without an entry. To start over, follow the one-team instructions to create a new channel and have everyone join it by path. A plain `Read <repo>/PROTOCOL.md` joins the session directory's most recently modified channel, which can take you back to an old conversation and its previous leader.
+After 30 days without an entry the next join archives the idle channel. After a crash, use `worker` or `leader` to rejoin an active conversation, or `leader --new` to start afresh.
 
 ### Continue an accepted plan in a fresh context or window
 
