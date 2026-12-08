@@ -4,7 +4,7 @@
 
 Invoking the skill (`/channel …` in Claude Code or Vibe, `$channel …` in Codex, asking Kimi Code to run the `channel` skill) works like a command to read this file. Treat the words after the skill name, for example `leader`, `--new [TOPIC]`, `--channel PATH` or the data for resuming, the same as the same words in the command "Read <repo>/PROTOCOL.md …".
 
-When the user tells you to read this file, first check whether you are to resume a channel from a plan or from data the user gave you (section "Handing off work"). When joining for the first time, use the matching command and stay available on the channel.
+When the user tells you to read this file, first check whether an accepted plan tells you to leave the channel or to resume it, or the user gave you data for resuming (section "Handing off work"). A session that left after a plan does not join until the user tells it to return. When joining for the first time, use the matching command and stay available on the channel.
 
 Run `python3 <AGENTS>/channel.py join <agent> <role>`, where `<agent>` is `codex`, `claude`, `kimi` or `vibe`. Choose the role from the user's command:
 
@@ -34,7 +34,14 @@ A command the user typed in the session's window takes priority over an assignme
 
 ## Handing off work
 
-The plan's first step must name this file, the channel's directory `DIR`, the exact `CHANNEL`, `SENDER`, the last processed `LAST`, the open assignments with their numbers and the resume command. In this section only resuming the leader's accepted plan changes the role: before writing in `DIR`, determine the leader with the command from the section "Who assigns work" and, when it has a different ID, announce `LEADER <your SENDER>` to everyone. Resuming a worker's assignment, a worktree assignment or a lost cursor does not change the role. The user's explicit choice and the joining-planner rule apply unchanged.
+Accepting a plan written on a channel takes the implementing session off the channel, unless the user explicitly asked during planning to keep it on. Leaving closes nothing: the channel stays active and the team stays on it, for example for a review of the implementation. Do nothing before the plan is accepted: after a rejected plan, planning goes on with the team. Collect the results the plan depends on before presenting it, because a result sent to a session off the channel wakes no one. The plan's first step names this file and, with absolute paths, `CHANNEL`, `SENDER` and `LAST` as data for a return only on the user's command, and says:
+
+- **Stop listening.** Stop a `wait` still armed from planning (Claude Code and Kimi Code: stop its background task; Codex and Vibe: run no further `wait`). If one still wakes you, ignore it and do not re-arm it.
+- **A worker's plan** also sends `send CHANNEL SENDER leader 'Leaving the channel: my plan was accepted'`, so that the leader stops assigning to it. A leader's plan sends nothing and stays the recorded leader.
+
+The implementation then neither joins, reads nor arms `wait`. When the user tells the session to return, it resumes with the saved `SENDER` and `LAST` as in "Same client, known cursor" below, and leads only while it is still the recorded leader; the word `leader` takes the lead back (section "Who assigns work"). Archive the channel only when the user asks (section "Closing and expiry").
+
+Only when the user explicitly asked to keep the channel on during the implementation does the plan's first step name this file, the channel's directory `DIR`, the exact `CHANNEL`, `SENDER`, the last processed `LAST`, the open assignments with their numbers and the resume command; the implementing session resumes with the role it had while planning. In this section only resuming the leader's accepted plan changes the role: before writing in `DIR`, determine the leader with the command from the section "Who assigns work" and, when it has a different ID, announce `LEADER <your SENDER>` to everyone. Resuming a worker's assignment, a worktree assignment or a lost cursor does not change the role. The user's explicit choice and the joining-planner rule apply unchanged.
 
 - **Same client, known cursor.** Once the previous window has stopped using the ID, run `read CHANNEL SENDER LAST` without `join`. Handle only the entries after the saved cursor.
 - **You know the channel and your ID, but the cursor is missing.** Find the number of your last entry with the command below. An empty result means you must check the `CHANNEL` and `SENDER` pair. For the number L found, use L−1 as the cursor so that the read includes that entry too. Before acting, check your own entries for the given #N. After "Taking #N", continue the work you took; after a result, treat the assignment as settled; after a blocker, check whether the obstacle has cleared.
