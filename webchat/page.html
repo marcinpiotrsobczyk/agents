@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="referrer" content="no-referrer">
+<title>webchat</title>
+<link rel="stylesheet" href="page.css">
+<script src="page.js" defer></script>
+</head>
+<body>
+<header id="top">
+  <span id="state" class="state" title="connection"></span>
+  <span id="title" class="title">webchat</span>
+  <button id="theme" type="button" class="theme" title="Theme: auto, dark or light">auto</button>
+</header>
+<div id="banners" class="banners" aria-live="polite"></div>
+<main id="log" class="log">
+  <button id="older" type="button" class="older" hidden>Load older messages</button>
+  <div id="events" class="events"></div>
+  <div id="working" class="working" hidden><span class="spinner"></span> working…</div>
+</main>
+<form id="composer" class="composer" autocomplete="off">
+  <textarea id="input" rows="1" placeholder="Command for the agent" title="Enter sends; Shift+Enter starts a new line" enterkeyhint="send"></textarea>
+  <button id="send" type="submit">Send</button>
+</form>
+</body>
+</html>

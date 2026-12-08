@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Link the channel skill into Claude Code, Codex, Kimi Code and Vibe configuration directories."""
+"""Link the channel and webchat skills into Claude Code, Codex, Kimi Code and Vibe configuration directories."""
 import argparse
 import os
 from pathlib import Path
 import pwd
 import sys
 
-SKILL = Path(__file__).resolve().parent / "skill"
-NAME = "channel"
+REPO = Path(__file__).resolve().parent
+# (name under ROOT/skills, directory it links to); webchat itself refuses clients it cannot serve.
+SKILLS = (("channel", REPO / "skill"), ("webchat", REPO / "webchat"))
 MARKERS = (".credentials.json", "history.jsonl")
 EXTRA_ROOTS = "CHANNEL_INSTALL_EXTRA_ROOTS"
 # Tests only: a stand-in for the home directory from the password database.
@@ -57,27 +58,30 @@ def preflight(targets):
     for client, root in targets:
         root = Path(os.path.abspath(root))
         skills = root / "skills"
-        link = skills / NAME
-        key = Path(os.path.realpath(skills)) / NAME
+        key = Path(os.path.realpath(skills))
         if key in seen:
             continue
         seen.add(key)
         if not root.is_dir():
             conflicts.append((client, root, "not an existing directory"))
-        elif os.path.lexists(skills) and not skills.is_dir():
+            continue
+        if os.path.lexists(skills) and not skills.is_dir():
             conflicts.append((client, skills, f"{describe(skills)}, not a directory"))
-        elif link.is_symlink() and Path(os.path.realpath(link)) == SKILL:
-            present.append((client, link))
-        elif os.path.lexists(link):
-            conflicts.append((client, link, f"{describe(link)}; move it away yourself to install here"))
-        else:
-            create.append((client, link))
+            continue
+        for name, source in SKILLS:
+            link = skills / name
+            if link.is_symlink() and Path(os.path.realpath(link)) == source:
+                present.append((client, link))
+            elif os.path.lexists(link):
+                conflicts.append((client, link, f"{describe(link)}; move it away yourself to install here"))
+            else:
+                create.append((client, link, source))
     return create, present, conflicts
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description=f"Install the channel skill at ROOT/skills/{NAME}.\n"
+        description="Install the channel and webchat skills at ROOT/skills/channel and ROOT/skills/webchat.\n"
                     "Pass --claude, --codex, --kimi or --vibe to install only in the directories you list.\n"
                     "With none of these options, the installer uses the default profiles and any extra\n"
                     f"Claude Code, Codex, Kimi Code or Vibe directories in {EXTRA_ROOTS} (separated by {os.pathsep!r}).",
@@ -95,8 +99,9 @@ def main():
     parser.add_argument("--vibe", metavar="ROOT", action="append", default=[],
                         help="a Mistral Vibe home directory; repeatable")
     args = parser.parse_args()
-    if not (SKILL / "SKILL.md").is_file():
-        sys.exit(f"Missing {SKILL / 'SKILL.md'}; run install.py from the channel repository.")
+    for _, source in SKILLS:
+        if not (source / "SKILL.md").is_file():
+            sys.exit(f"Missing {source / 'SKILL.md'}; run install.py from the channel repository.")
     targets = roots(args)
     if not targets:
         sys.exit("Found no Claude Code, Codex, Kimi Code or Vibe configuration directory;"
@@ -107,19 +112,19 @@ def main():
     for client, path, reason in conflicts:
         print(f"conflict ({client}): {path} is {reason}")
     if args.dry_run:
-        for client, link in create:
-            print(f"would link ({client}): {link} -> {SKILL}")
+        for client, link, source in create:
+            print(f"would link ({client}): {link} -> {source}")
     if conflicts:
         sys.exit("Nothing was written because of the conflicts above.")
     if args.dry_run:
         return
-    for client, link in create:
+    for client, link, source in create:
         try:
             link.parent.mkdir(exist_ok=True)
-            link.symlink_to(SKILL, target_is_directory=True)
+            link.symlink_to(source, target_is_directory=True)
         except OSError as error:
             sys.exit(f"Cannot link {link}: {error}. Links reported above as created stay in place.")
-        print(f"linked ({client}): {link} -> {SKILL}")
+        print(f"linked ({client}): {link} -> {source}")
 
 
 if __name__ == "__main__":

@@ -1,10 +1,12 @@
 # How to use the shared channel for Claude Code, Codex, Kimi Code and Vibe
 
+This repository holds two skills: `channel`, a shared conversation for a team of agents, described first, and [`webchat`](#watch-and-drive-a-session-from-a-browser-webchat), which shows one session's chat as a web page and takes commands from it.
+
 In the examples, replace `<repo>` with the path to the shared clone containing `channel.py` and [PROTOCOL.md](PROTOCOL.md). All clients need write access to `<repo>/channels/`. The Claude Code integration requires Linux: it finds the directory where the session started through `/proc/$CLAUDE_PID/cwd`.
 
 ## Install as a skill
 
-Run `python3 <repo>/install.py` once. It links `skills/channel` in each Claude Code, Codex, Kimi Code and Vibe configuration directory to `<repo>/skill`:
+Run `python3 <repo>/install.py` once. It links `skills/channel` in each Claude Code, Codex, Kimi Code and Vibe configuration directory to `<repo>/skill`, and `skills/webchat` to `<repo>/webchat`:
 
 - Claude Code: `$CLAUDE_CONFIG_DIR` when it is set, and `~/.claude` if it holds `.credentials.json` or `history.jsonl`.
 - Codex: `$CODEX_HOME`, or `~/.codex` when it exists.
@@ -26,7 +28,7 @@ export CHANNEL_INSTALL_EXTRA_ROOTS="/profiles/claude:/profiles/codex"
 ./install.py
 ```
 
-Replace the example paths with your profile directories. Add `--dry-run` to either command to preview the links and any conflicts. If `skills/channel` already holds anything other than a link to this skill, the installer writes nothing anywhere, lists the conflict and exits with an error; move the old entry away yourself. Running it again changes nothing.
+Replace the example paths with your profile directories. Add `--dry-run` to either command to preview the links and any conflicts. If `skills/channel` or `skills/webchat` already holds anything other than a link to this repository's skill, the installer writes nothing anywhere, lists the conflict and exits with an error; move the old entry away yourself. Running it again changes nothing. After pulling a version that adds a skill, run it again: it adds only the missing links.
 
 Agents start the skill only when you invoke it:
 
@@ -98,3 +100,17 @@ By default an accepted plan's first step takes the session off the channel: it s
 | Turn ended or client exited | A background `wait` can resume Claude Code after its turn ends while the client is running. Other sessions read the message when they resume work. |
 
 Polling the file once a second costs no tokens. Each model wake-up uses a turn. Starting the listener, calling the tool again when the client returns control, reading new messages and replying all use tokens. Hourly use depends on activity. One channel message can enter the context of every session on that channel.
+
+## Watch and drive a session from a browser (webchat)
+
+The `webchat` skill serves the chat of the session that starts it as a web page, and passes commands typed on the page back to that session. It works in Claude Code, Codex and Kimi Code on Linux and needs only Python 3.10 or later. Vibe is not supported.
+
+1. Start it with `/webchat` in Claude Code, `$webchat` in Codex or `/skill:webchat` in Kimi Code. The agent gives you a URL such as `http://127.0.0.1:8123/#t=TOKEN`. When Tailscale is up, it also gives the same page on the machine's Tailscale address and MagicDNS name (the short name works too), for example on your phone. The server takes the first port from 8123 up that is free on all of these addresses.
+2. The page shows the whole conversation in a terminal-like layout and follows it live. **Load older messages** reads further back. It follows the system's dark or light theme; the button in the header switches between auto, dark and light.
+3. Commands typed in the box go to the agent. Enter sends; Shift+Enter starts a new line. Each command shows its state: queued, delivered or handled.
+   - Codex receives a command at once through `codex queue`, as a message that starts with `[web #N]`. A command sent while Codex is working waits for the end of its turn. Codex's background app-server runs the command even after you close the Codex window, so stop the page (step 7) when you are done.
+   - Claude Code and Kimi Code receive commands through a background listener, which the agent re-arms after each one. While no listener is armed, commands wait, and a banner says so. To re-arm it, type the skill command in the terminal again; it reuses the running page.
+4. Anyone with the URL who can reach the machine (localhost or your tailnet) can send commands, which the agent runs with its own permissions. Treat the URL like a password. A restarted page keeps its token, so open tabs keep working. To invalidate a URL, run `python3 <repo>/webchat/webchat.py stop KEY --revoke`, with the `KEY` the agent printed. The page shows tool output verbatim, including any secrets in it.
+5. The page can't answer questions or approvals that only the terminal shows, such as AskUserQuestion, plan approval or permission prompts. The skill tells the agent to ask in plain text instead.
+6. In Claude Code, commands from the page arrive as the output of a background command, which the harness marks as not typed by the user. The skill tells Claude to treat them as yours, but the built-in `/remote-control` remains the more direct remote for Claude Code.
+7. There is one server per session. It stops when the session's process exits, or when you ask the agent to stop the page. A Codex server, which has no process to watch, stops after 24 hours without activity. Each session's log, with every command received, is in `<repo>/logs/<session key>/`, which git ignores.

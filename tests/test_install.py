@@ -22,7 +22,9 @@ class Sandbox(unittest.TestCase):
         for name in ("install.py", "channel.py", "PROTOCOL.md"):
             shutil.copyfile(REPO / name, self.repo / name)
         shutil.copytree(REPO / "skill", self.repo / "skill", symlinks=True)
+        shutil.copytree(REPO / "webchat", self.repo / "webchat")
         self.skill = self.repo / "skill"
+        self.skills = {"channel": self.skill, "webchat": self.repo / "webchat"}
         self.home = self.base / "home"
         self.home.mkdir()
         self.env = {key: value for key, value in os.environ.items()
@@ -60,10 +62,11 @@ class Sandbox(unittest.TestCase):
         return sorted(entries)
 
     def assertLinked(self, root):
-        link = root / "skills" / "channel"
-        self.assertTrue(link.is_symlink(), link)
-        self.assertEqual(link.resolve(), self.skill)
-        self.assertTrue((link / "SKILL.md").is_file())
+        for name, source in self.skills.items():
+            link = root / "skills" / name
+            self.assertTrue(link.is_symlink(), link)
+            self.assertEqual(link.resolve(), source)
+            self.assertTrue((link / "SKILL.md").is_file())
 
     def created(self, output):
         return [line for line in output.splitlines() if line.startswith("linked (")]
@@ -84,7 +87,7 @@ class InstallTests(Sandbox):
             self.assertLinked(root)
         for root in (other, deepest, project, too_deep):
             self.assertFalse(os.path.lexists(root / "skills"))
-        self.assertEqual(len(self.created(result.stdout)), 4)
+        self.assertEqual(len(self.created(result.stdout)), 8)
 
     def test_extra_roots_support_multiple_paths_and_spaces_without_markers(self):
         main = self.profile(".claude", "history.jsonl")
@@ -94,7 +97,7 @@ class InstallTests(Sandbox):
         result = self.install()
         for root in (main, extra, other):
             self.assertLinked(root)
-        self.assertEqual(len(self.created(result.stdout)), 3)
+        self.assertEqual(len(self.created(result.stdout)), 6)
         self.assertFalse(os.path.lexists(self.base / "skills"))
 
     def test_missing_extra_root_prevents_all_writes(self):
@@ -141,9 +144,21 @@ class InstallTests(Sandbox):
                 clean = self.profile(f"clean{option}")
                 result = self.install(option, clean)
                 self.assertLinked(clean)
-                self.assertEqual(len(self.created(result.stdout)), 1)
+                self.assertEqual(len(self.created(result.stdout)), 2)
         for root in (marked, default_codex, default_kimi, default_vibe, configured, extra):
             self.assertFalse(os.path.lexists(root / "skills"))
+
+    def test_existing_webchat_entry_writes_nothing(self):
+        clean = self.profile("clean")
+        taken = self.profile("taken")
+        (taken / "skills").mkdir()
+        (taken / "skills" / "webchat").mkdir()
+        before = self.snapshot()
+        result = self.install("--claude", clean, "--kimi", taken, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"conflict (kimi): {taken / 'skills' / 'webchat'} is a directory", result.stdout)
+        self.assertIn("Nothing was written", result.stderr)
+        self.assertEqual(self.snapshot(), before)
 
     def test_conflicts_write_nothing(self):
         def install_from_files(link):
@@ -199,11 +214,11 @@ class InstallTests(Sandbox):
         self.assertEqual(os.lstat(link).st_ino, inode)
         self.assertEqual(self.snapshot(), before)
 
-    def test_same_root_from_multiple_sources_links_once(self):
+    def test_same_root_from_multiple_sources_links_each_skill_once(self):
         root = self.profile(".claude", "history.jsonl")
         self.env["CLAUDE_CONFIG_DIR"] = str(root)
         self.env["CHANNEL_INSTALL_EXTRA_ROOTS"] = os.pathsep.join((str(root), str(root)))
-        self.assertEqual(len(self.created(self.install().stdout)), 1)
+        self.assertEqual(len(self.created(self.install().stdout)), 2)
         self.assertLinked(root)
 
     def test_dry_run_lists_plan_and_writes_nothing(self):
@@ -211,6 +226,7 @@ class InstallTests(Sandbox):
         before = self.snapshot()
         result = self.install("--dry-run")
         self.assertIn(f"would link (claude): {root / 'skills' / 'channel'} -> {self.skill}", result.stdout)
+        self.assertIn(f"would link (claude): {root / 'skills' / 'webchat'} -> {self.skills['webchat']}", result.stdout)
         self.assertEqual(self.created(result.stdout), [])
         self.assertEqual(self.snapshot(), before)
 
