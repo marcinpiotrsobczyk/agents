@@ -29,7 +29,7 @@ class Sandbox(unittest.TestCase):
         self.home.mkdir()
         self.env = {key: value for key, value in os.environ.items()
                     if key not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "VIBE_HOME",
-                                   "CLAUDE_PID", "CHANNEL_INSTALL_EXTRA_ROOTS")}
+                                   "ANTIGRAVITY_GEMINI_DIR", "CLAUDE_PID", "CHANNEL_INSTALL_EXTRA_ROOTS")}
         self.env.update(HOME=str(self.home), CHANNEL_INSTALL_TEST_HOME=str(self.home))
 
     def install(self, *args, check=True):
@@ -80,14 +80,25 @@ class InstallTests(Sandbox):
         codex = self.profile(".codex")
         kimi = self.profile(".kimi-code")
         vibe = self.profile(".vibe")
+        agy = self.profile(".gemini/config")
         project = self.profile("work/project/.claude")
+        project_agy = self.profile("work/project/.gemini/config")
         too_deep = self.profile("a/b/c/.claude", ".credentials.json")
         result = self.install()
-        for root in (main, codex, kimi, vibe):
+        for root in (main, codex, kimi, vibe, agy):
             self.assertLinked(root)
-        for root in (other, deepest, project, too_deep):
+        for root in (other, deepest, project, project_agy, too_deep):
             self.assertFalse(os.path.lexists(root / "skills"))
-        self.assertEqual(len(self.created(result.stdout)), 8)
+        self.assertEqual(len(self.created(result.stdout)), 10)
+
+    def test_bare_gemini_directory_without_config_is_ignored(self):
+        gemini = self.profile(".gemini")
+        codex = self.profile(".codex")
+        result = self.install()
+        self.assertLinked(codex)
+        self.assertFalse(os.path.lexists(gemini / "skills"))
+        self.assertFalse(os.path.lexists(gemini / "config"))
+        self.assertEqual(len(self.created(result.stdout)), 2)
 
     def test_extra_roots_support_multiple_paths_and_spaces_without_markers(self):
         main = self.profile(".claude", "history.jsonl")
@@ -114,38 +125,47 @@ class InstallTests(Sandbox):
         default_codex = self.profile(".codex")
         default_kimi = self.profile(".kimi-code")
         default_vibe = self.profile(".vibe")
+        default_agy = self.profile(".gemini/config")
         claude = self.profile("custom-claude")
         codex = self.profile("custom-codex")
         kimi = self.profile("custom-kimi")
         vibe = self.profile("custom-vibe")
+        agy = self.profile("custom-gemini/config")
         self.env.update(CLAUDE_CONFIG_DIR=str(claude), CODEX_HOME=str(codex),
-                        KIMI_CODE_HOME=str(kimi), VIBE_HOME=str(vibe))
+                        KIMI_CODE_HOME=str(kimi), VIBE_HOME=str(vibe),
+                        ANTIGRAVITY_GEMINI_DIR=str(self.home / "custom-gemini"))
         self.install()
         self.assertLinked(claude)
         self.assertLinked(codex)
         self.assertLinked(kimi)
         self.assertLinked(vibe)
+        self.assertLinked(agy)
         self.assertFalse(os.path.lexists(default_codex / "skills"))
         self.assertFalse(os.path.lexists(default_kimi / "skills"))
         self.assertFalse(os.path.lexists(default_vibe / "skills"))
+        self.assertFalse(os.path.lexists(default_agy / "skills"))
 
     def test_explicit_roots_disable_autodetection(self):
         marked = self.profile(".claude", ".credentials.json")
         default_codex = self.profile(".codex")
         default_kimi = self.profile(".kimi-code")
         default_vibe = self.profile(".vibe")
+        default_agy = self.profile(".gemini/config")
         configured = self.profile("configured", "history.jsonl")
+        configured_agy = self.profile("configured-gemini/config")
         extra = self.profile("extra")
         self.env.update(CLAUDE_CONFIG_DIR=str(configured), CODEX_HOME=str(configured),
-                        KIMI_CODE_HOME=str(configured), VIBE_HOME=str(configured))
+                        KIMI_CODE_HOME=str(configured), VIBE_HOME=str(configured),
+                        ANTIGRAVITY_GEMINI_DIR=str(self.home / "configured-gemini"))
         self.env["CHANNEL_INSTALL_EXTRA_ROOTS"] = str(extra)
-        for option in ("--claude", "--codex", "--kimi", "--vibe"):
+        for option in ("--claude", "--codex", "--kimi", "--vibe", "--agy"):
             with self.subTest(option=option):
                 clean = self.profile(f"clean{option}")
                 result = self.install(option, clean)
                 self.assertLinked(clean)
                 self.assertEqual(len(self.created(result.stdout)), 2)
-        for root in (marked, default_codex, default_kimi, default_vibe, configured, extra):
+        for root in (marked, default_codex, default_kimi, default_vibe, default_agy,
+                     configured, configured_agy, extra):
             self.assertFalse(os.path.lexists(root / "skills"))
 
     def test_existing_webchat_entry_writes_nothing(self):
@@ -232,11 +252,13 @@ class InstallTests(Sandbox):
 
     def test_no_profiles_found(self):
         root = self.profile(".claude")
+        gemini = self.profile(".gemini")
         self.env["CHANNEL_INSTALL_EXTRA_ROOTS"] = os.pathsep
         result = self.install(check=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("--claude ROOT, --codex ROOT, --kimi ROOT or --vibe ROOT", result.stderr)
+        self.assertIn("--claude ROOT, --codex ROOT, --kimi ROOT, --vibe ROOT or --agy ROOT", result.stderr)
         self.assertFalse(os.path.lexists(root / "skills"))
+        self.assertFalse(os.path.lexists(gemini / "config"))
 
 
 class SkillTests(Sandbox):
@@ -268,6 +290,7 @@ class SkillTests(Sandbox):
         codex = self.profile(".codex")
         kimi = self.profile(".kimi-code")
         vibe = self.profile(".vibe")
+        agy = self.profile(".gemini/config")
         self.install()
         session = self.base / "session"
         session.mkdir()
@@ -281,8 +304,9 @@ class SkillTests(Sandbox):
                 process.terminate()
         third = self.join(kimi / "skills" / "channel" / "channel.py", "kimi", session)
         fourth = self.join(vibe / "skills" / "channel" / "channel.py", "vibe", session)
-        fifth = self.join(self.skill / "channel.py", "codex", session)
-        for joined in (second, third, fourth, fifth):
+        fifth = self.join(agy / "skills" / "channel" / "channel.py", "agy", session)
+        sixth = self.join(self.skill / "channel.py", "codex", session)
+        for joined in (second, third, fourth, fifth, sixth):
             self.assertEqual(first["CHANNEL"], joined["CHANNEL"])
         self.assertEqual(Path(first["CHANNEL"]).parent.parent, self.repo / "channels")
         for stray in (self.skill / "channels", session / "channels"):

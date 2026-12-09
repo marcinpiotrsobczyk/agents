@@ -327,7 +327,7 @@ finally:
                                  [message, "follow-up"])
 
     def test_cwd_clients_use_cwd_as_session_dir(self):
-        for agent in ("kimi", "vibe"):
+        for agent in ("kimi", "vibe", "agy"):
             with self.subTest(agent=agent):
                 sender = self.join(agent, "--channel", self.channel)["SENDER"]
                 self.assertTrue(sender.startswith(f"{agent}-"))

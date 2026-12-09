@@ -1,6 +1,6 @@
 ---
 name: channel
-description: Join, resume or lead the shared Claude Code/Codex/Kimi/Vibe channel. Use only when the user explicitly invokes this skill.
+description: Join, resume or lead the shared Claude Code/Codex/Kimi/Vibe/Antigravity channel. Use only when the user explicitly invokes this skill.
 disable-model-invocation: true
 ---
 

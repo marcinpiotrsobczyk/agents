@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent / "channels"
 EXPIRY = 30 * 86400
 WORKER_WAIT = 5 * 60
 BATCH = 30
-SENDER = re.compile(r"(claude|codex|kimi|vibe)-[0-9a-f]{12}")
+SENDER = re.compile(r"(claude|codex|kimi|vibe|agy)-[0-9a-f]{12}")
 LEADER = "leader"
 MISSING = "Channel is missing or archived. Stop listening and report this to the user."
 # A channel file is named <topic>-<12 hex>.txt; shared files are named <channel stem>.<name>.
@@ -50,7 +50,7 @@ def recipient_id(value):
 
 
 def session_dir(agent):
-    if agent in ("codex", "kimi", "vibe"):
+    if agent in ("codex", "kimi", "vibe", "agy"):
         return Path.cwd()
     # The Claude Code shell follows every `cd`; the claude process keeps the directory the session started in.
     try:
@@ -330,7 +330,7 @@ def operate(args):
 parser = argparse.ArgumentParser()
 commands = parser.add_subparsers(dest="action", required=True)
 p = commands.add_parser("join")
-p.add_argument("agent", choices=["claude", "codex", "kimi", "vibe"])
+p.add_argument("agent", choices=["claude", "codex", "kimi", "vibe", "agy"])
 roles = p.add_mutually_exclusive_group()
 roles.add_argument("--worker", action="store_true", help="join an active channel, waiting up to five minutes (default)")
 roles.add_argument("--leader", action="store_true", help="take over an active channel or create one")

@@ -86,9 +86,10 @@ class Sandbox(unittest.TestCase):
         (self.claude_home / "sessions").mkdir(parents=True)
         (self.claude_home / "projects" / "p").mkdir(parents=True)
         self.env = {key: value for key, value in os.environ.items()
-                    if not key.startswith(("CLAUDE", "CODEX", "KIMI", "WEBCHAT"))}
+                    if not key.startswith(("CLAUDE", "CODEX", "KIMI", "WEBCHAT", "ANTIGRAVITY"))}
         self.env.update(HOME=str(self.base / "home"), CLAUDE_CONFIG_DIR=str(self.claude_home),
                         CODEX_HOME=str(self.base / "codex"), KIMI_CODE_HOME=str(self.base / "kimi"),
+                        ANTIGRAVITY_GEMINI_DIR=str(self.base / "gemini"),
                         WEBCHAT_ADDRS="127.0.0.1", WEBCHAT_PORT_BASE=str(self.port),
                         PATH=os.pathsep.join([str(self.bin), "/usr/bin", "/bin"]))
         self.addCleanup(self.stop_servers)
@@ -504,6 +505,101 @@ class KimiTests(Sandbox):
         self.assertIn("Cannot identify the Kimi Code process", refused.stderr)
 
 
+class AgyTests(Sandbox):
+    def test_agy_session_prefers_full_transcript_and_fetches_title(self):
+        import http.server
+        import threading
+
+        logs = self.base / "gemini" / "antigravity-cli" / "brain" / SESSION / ".system_generated" / "logs"
+        logs.mkdir(parents=True)
+        (logs / "transcript.jsonl").write_text(json.dumps({
+            "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+            "created_at": "2026-12-09T15:00:00Z", "content": "<USER_REQUEST>\ntruncated\n</USER_REQUEST>",
+        }) + "\n")
+        (logs / "transcript_full.jsonl").write_text(
+            json.dumps({
+                "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+                "created_at": "2026-12-09T15:00:00Z",
+                "content": "<USER_REQUEST>\nfull prompt\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ignore</ADDITIONAL_METADATA>",
+            }) + "\n" +
+            json.dumps({
+                "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                "created_at": "2026-12-09T15:00:01Z", "content": "All done.",
+            }) + "\n"
+        )
+
+        class TitleHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                if self.headers.get("x-antigravity-csrf-token") != "csrf-secret":
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                body = json.dumps({"annotations": {"title": "Install skills"}}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        ls = http.server.HTTPServer(("127.0.0.1", 0), TitleHandler)
+        self.addCleanup(ls.server_close)
+        threading.Thread(target=ls.serve_forever, daemon=True).start()
+        self.env.update(ANTIGRAVITY_CONVERSATION_ID=SESSION,
+                        ANTIGRAVITY_LS_ADDRESS=f"127.0.0.1:{ls.server_address[1]}",
+                        ANTIGRAVITY_CSRF_TOKEN="csrf-secret")
+        info = self.start("agy")
+        self.assertEqual(info["KEY"], f"agy-{SESSION}")
+        self.assertEqual(info["DELIVERY"], "wait")
+        data = self.events(info)
+        self.assertEqual(data["status"]["title"], "Install skills")
+        self.assertEqual(data["status"]["rearm"], "/webchat")
+        self.assertEqual([(e["kind"], e["text"]) for e in data["events"]],
+                         [("user", "full prompt"), ("assistant", "All done.")])
+        self.call(info, "/api/send", "POST", {"text": "next task"})
+        printed = self.run_script("wait", info["KEY"], 0).stdout
+        self.assertIn("next task", printed)
+        self.assertIn("Antigravity: in the background", printed)
+        self.run_script("stop", info["KEY"])
+
+    def test_agy_compact_transcript_fallback_and_owner_exit(self):
+        app_data = self.base / "custom-app-data"
+        logs = app_data / "brain" / SESSION / ".system_generated" / "logs"
+        logs.mkdir(parents=True)
+        (logs / "transcript.jsonl").write_text(json.dumps({
+            "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+            "created_at": "2026-12-09T15:00:00Z", "content": "hi agy",
+        }) + "\n")
+        fake_agy = self.bin / "agy"
+        shutil.copyfile(sys.executable, fake_agy)
+        fake_agy.chmod(0o755)
+        self.env.update(ANTIGRAVITY_CONVERSATION_ID=SESSION, ANTIGRAVITY_APP_DATA_DIR=str(app_data),
+                        ANTIGRAVITY_AGENTAPI_EXE=str(fake_agy))
+        code = ("import subprocess, sys, time\n"
+                f"r = subprocess.run([{sys.executable!r}, {str(self.script)!r}, 'start', 'agy'],"
+                " capture_output=True, text=True, check=True)\n"
+                "sys.stdout.write(r.stdout); sys.stdout.flush()\n"
+                "time.sleep(600)\n")
+        owner = subprocess.Popen([str(fake_agy), "-c", code], env=self.env, cwd=self.base,
+                                 stdout=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (owner.kill(), owner.stdout.close(), owner.wait()))
+        key_line = until(lambda: owner.stdout.readline().strip())
+        self.assertEqual(key_line, f"KEY=agy-{SESSION}")
+        key = f"agy-{SESSION}"
+        self.assertTrue(until(lambda: (self.logs / key / "state.json").is_file()))
+        self.assertEqual(self.state(key)["owner"]["pid"], owner.pid)
+        owner.kill()
+        owner.wait()
+        self.assertTrue(until(lambda: not (self.logs / key / "state.json").exists(), 10))
+
+    def test_agy_missing_conversation_id(self):
+        missing = self.run_script("start", "agy", check=False)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("ANTIGRAVITY_CONVERSATION_ID", missing.stderr)
+
+
 class UnitTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -831,6 +927,71 @@ class UnitTests(unittest.TestCase):
         self.assertEqual((events[3]["output"], events[3]["is_error"]), ("exit 1", True))
         self.assertTrue(events[4]["running"])
         self.assertFalse(normalizer.busy)
+
+    def test_agy_records_and_window_boundary_folding(self):
+        records = [
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+             "created_at": "2026-12-09T15:00:00Z",
+             "content": "<USER_REQUEST>\ninstall for agy\n</USER_REQUEST>\n"
+                        "<ADDITIONAL_METADATA>\nThe current local time is now.\n</ADDITIONAL_METADATA>\n"
+                        "<USER_SETTINGS_CHANGE>\nChanged model.\n</USER_SETTINGS_CHANGE>"},
+            {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+             "created_at": "2026-12-09T15:00:01Z", "thinking": "Checking status.",
+             "content": "Running checks.",
+             "tool_calls": [
+                 {"name": "run_command", "args": {"CommandLine": '"git status"', "WaitMsBeforeAsync": "5000"}},
+                 {"name": "read_file", "args": {"Path": '"/repo/webchat/webchat.py"'}},
+             ]},
+            {"step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+             "created_at": "2026-12-09T15:00:02Z",
+             "content": "Created At: 2026-12-09T16:00:02+01:00\nCompleted At: 2026-12-09T16:00:03+01:00\nclean"},
+            {"step_index": 3, "source": "MODEL", "type": "GENERIC", "status": "ERROR",
+             "created_at": "2026-12-09T15:00:02Z", "content": "", "error": "file not found"},
+            {"step_index": 4, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE",
+             "created_at": "2026-12-09T15:00:04Z",
+             "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n"
+                        "[Message] timestamp=2026-12-09T15:00:04Z sender=conv/task-1 priority=HIGH "
+                        "content=Task id \"conv/task-1\" finished with result:\nOK\nLog: file:///tmp/t.log\n"
+                        "</SYSTEM_MESSAGE>"},
+            {"step_index": 5, "source": "USER_IMPLICIT", "type": "USER_INPUT", "status": "DONE",
+             "created_at": "2026-12-09T15:00:05Z", "content": "continue"},
+            {"step_index": 6, "source": "SYSTEM", "type": "CHECKPOINT", "status": "DONE",
+             "created_at": "2026-12-09T15:00:06Z"},
+            {"step_index": 7, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+             "created_at": "2026-12-09T15:00:07Z", "content": "Finished."},
+        ]
+        events, normalizer = self.feed("agy", records)
+        shown = [(made["kind"], made.get("text") or made.get("input")) for made in events]
+        self.assertEqual(shown, [
+            ("user", "install for agy"),
+            ("thinking", "Checking status."),
+            ("assistant", "Running checks."),
+            ("tool", "git status"),
+            ("tool", "/repo/webchat/webchat.py"),
+            ("system", 'Task id "conv/task-1" finished with result: — OK'),
+            ("user", "continue"),
+            ("system", "Conversation compacted."),
+            ("assistant", "Finished."),
+        ])
+        self.assertEqual((events[3]["output"], events[3]["is_error"], events[3]["running"], events[3]["dim"]),
+                         ("clean", False, False, False))
+        self.assertEqual((events[4]["output"], events[4]["is_error"], events[4]["dim"]),
+                         ("file not found", True, True))
+        self.assertEqual(events[6]["via"], "implicit")
+        self.assertFalse(normalizer.busy)
+
+        # A GENERIC result read after a window boundary folds into its PLANNER_RESPONSE when older lines load.
+        folded, _ = self.feed("agy", [
+            {"step_index": 12, "type": "GENERIC", "status": "DONE", "content": "Created At: now\nlate result"},
+            {"step_index": 10, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": "echo first"}},
+                {"name": "run_command", "args": {"CommandLine": "echo second"}},
+            ]},
+        ])
+        by_key = {made["key"]: made for made in folded}
+        self.assertEqual(by_key["s:12"]["kind"], "gone")
+        self.assertTrue(by_key["s:10:t:0"]["running"])
+        self.assertEqual((by_key["s:10:t:1"]["output"], by_key["s:10:t:1"]["running"]), ("late result", False))
 
 
 class PageTests(unittest.TestCase):

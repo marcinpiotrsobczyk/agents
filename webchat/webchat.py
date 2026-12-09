@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Show the chat of the agent session that runs this script as a web page, and pass commands typed there back to it.
 
-  start {claude,codex,kimi}  start or reuse this session's server, print its URLs and how commands reach the agent
+  start {claude,codex,kimi,agy}  start or reuse this session's server, print its URLs and how commands reach the agent
   wait KEY LAST              wait for commands numbered above LAST, print them and exit
   stop KEY                   stop the server
   serve KEY NONCE            the server itself; start runs it
@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import errno
 import fcntl
 import hmac
+import http.client
 import http.server
 import json
 import os
@@ -33,8 +34,8 @@ from urllib.parse import parse_qs, urlsplit
 HERE = Path(__file__).resolve().parent
 LOGS = HERE.parent / "logs"
 SCRIPT = HERE / "webchat.py"
-CLIENTS = ("claude", "codex", "kimi")
-REARM = {"claude": "/webchat", "codex": "$webchat", "kimi": "/skill:webchat"}
+CLIENTS = ("claude", "codex", "kimi", "agy")
+REARM = {"claude": "/webchat", "codex": "$webchat", "kimi": "/skill:webchat", "agy": "/webchat"}
 PORT_BASE = int(os.environ.get("WEBCHAT_PORT_BASE") or 8123)
 PORT_TRIES = 100
 WINDOW = 32 << 20          # bytes of transcript read at once
@@ -48,7 +49,7 @@ WAIT_BYTES = 64 << 10      # and at most this much of their text, beyond the fir
 IDLE = 24 * 3600           # an ownerless (Codex) server exits after this long without activity
 START_WAIT = 8
 UNDELIVERED = 30
-KEY = re.compile(r"(claude|codex|kimi)-[A-Za-z0-9_.-]{1,120}")
+KEY = re.compile(r"(claude|codex|kimi|agy)-[A-Za-z0-9_.-]{1,120}")
 SAFE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 WEB = re.compile(r"\[web #(\d+)\] ?")
@@ -363,7 +364,92 @@ def resolve_kimi():
             "owner": {"pid": pid, "start": proc_start(pid)}, "home": str(home), "cwd": os.getcwd(), "title": ""}
 
 
-RESOLVERS = {"claude": resolve_claude, "codex": resolve_codex, "kimi": resolve_kimi}
+def agy_sandboxed():
+    """Whether an Antigravity tool call runs inside its PID- and network-isolated terminal sandbox."""
+    if os.environ.get("ANTIGRAVITY_AGENT") != "1":
+        return False
+    try:
+        args = Path("/proc/1/cmdline").read_bytes().split(b"\0")
+        first = os.fsdecode(args[0]) if args and args[0] else ""
+        exe = os.environ.get("ANTIGRAVITY_AGENTAPI_EXE") or ""
+        return Path("/proc/1/comm").read_text().strip() == "exe" and (
+            Path(first).name == "agy" or (bool(exe) and Path(first) == Path(exe)))
+    except OSError:
+        return False
+
+
+def agy_home():
+    app = os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
+    if app:
+        return Path(app)
+    gemini = Path(os.environ.get("ANTIGRAVITY_GEMINI_DIR") or Path.home() / ".gemini")
+    return gemini / "antigravity-cli"
+
+
+def agy_owner():
+    exe = os.environ.get("ANTIGRAVITY_AGENTAPI_EXE") or ""
+    target = os.path.realpath(exe) if exe else None
+    found = None
+    pid = os.getppid()
+    while pid > 1:
+        try:
+            args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+            first = os.fsdecode(args[0]) if args and args[0] else ""
+        except OSError:
+            first = ""
+        try:
+            real = os.path.realpath(f"/proc/{pid}/exe")
+        except OSError:
+            real = ""
+        match = (real == target or (first and os.path.realpath(first) == target)) if target else (
+            Path(first).name == "agy" or Path(real).name == "agy")
+        start = proc_start(pid) if match else None
+        if start is not None:
+            found = {"pid": pid, "start": start}
+        pid = parent(pid)
+    return found
+
+
+def agy_title(session):
+    address = os.environ.get("ANTIGRAVITY_LS_ADDRESS") or ""
+    token = os.environ.get("ANTIGRAVITY_CSRF_TOKEN") or ""
+    if not token or not address.startswith(("localhost:", "127.0.0.1:")):
+        return ""
+    host, _, port = address.partition(":")
+    try:
+        connection = http.client.HTTPConnection(host, int(port), timeout=0.5)
+        try:
+            connection.request("POST", "/product.v1.ConversationService/GetConversation",
+                               body=json.dumps({"conversationId": session}).encode("utf-8"),
+                               headers={"Content-Type": "application/json", "Connect-Protocol-Version": "1",
+                                        "x-antigravity-csrf-token": token})
+            data = json.loads(connection.getresponse().read())
+        finally:
+            connection.close()
+    except (OSError, ValueError, http.client.HTTPException):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    return ((data.get("annotations") or {}).get("title")
+            or (data.get("state") or {}).get("summary") or "").strip()
+
+
+def resolve_agy():
+    session = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")
+    if not SAFE.fullmatch(session):
+        raise SystemExit("ANTIGRAVITY_CONVERSATION_ID is unset or malformed:"
+                         " run this from an Antigravity tool call.")
+    home = agy_home()
+    logs = home / "brain" / session / ".system_generated" / "logs"
+    transcript = next((str(path) for name in ("transcript_full.jsonl", "transcript.jsonl")
+                       if (path := logs / name).is_file()), None)
+    if not transcript:
+        raise SystemExit(f"Cannot find the transcript of conversation {session} under {logs}.")
+    return {"client": "agy", "key": f"agy-{session}", "transcript": transcript, "session": session,
+            "owner": agy_owner(), "home": str(home), "cwd": os.getcwd(), "title": agy_title(session)}
+
+
+RESOLVERS = {"claude": resolve_claude, "codex": resolve_codex, "kimi": resolve_kimi, "agy": resolve_agy}
 
 
 # ---------------------------------------------------------------- normalizers
@@ -375,8 +461,8 @@ def event(key, ord, ts, kind, text="", **fields):
 def summarize(data):
     """One line naming what a tool call works on."""
     if isinstance(data, dict):
-        for field in ("command", "cmd", "file_path", "path", "pattern", "url", "query", "description", "prompt",
-                      "skill", "subject"):
+        for field in ("command", "cmd", "CommandLine", "file_path", "path", "Path", "pattern", "url", "query",
+                      "description", "prompt", "Prompt", "toolSummary", "skill", "subject"):
             value = data.get(field)
             if isinstance(value, str) and value.strip():
                 return clip(value, 2000)
@@ -763,7 +849,97 @@ class Kimi(Normalizer):
         return made
 
 
-NORMALIZERS = {"claude": Claude, "codex": Codex, "kimi": Kimi}
+class Agy(Normalizer):
+    REQUEST = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
+    STRIP_TAGS = re.compile(r"<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)\b.*?</\1>", re.S)
+    SYSTEM_BODY = re.compile(r"(?:^|\n)<SYSTEM_MESSAGE>\s*\n(.*?)\s*</SYSTEM_MESSAGE>", re.S)
+    ENVELOPE = re.compile(r"\[Message\] (?:timestamp=\S+ )?sender=(\S+) (?:priority=\S+ )?content=(.*)", re.S)
+    RESULT_HEADER = re.compile(r"\A(?:(?:Created|Completed) At: [^\n]*\n)+")
+
+    def __init__(self):
+        super().__init__()
+        self.pending = []
+
+    @staticmethod
+    def unquote(args):
+        if not isinstance(args, dict):
+            return args
+        out = {}
+        for name, value in args.items():
+            if isinstance(value, str) and len(value) >= 2 and value[0] in '"[{':
+                try:
+                    value = json.loads(value)
+                except ValueError:
+                    pass
+            out[name] = value
+        return out
+
+    def parse(self, record, ord):
+        kind = record.get("type")
+        step = record.get("step_index")
+        ts = ms(record.get("created_at"))
+        base = f"s:{step}" if isinstance(step, int) else f"{kind}:{record.get('created_at')}:{ord}"
+        content = str(record.get("content") or "")
+        if kind == "USER_INPUT":
+            self.busy = True
+            self.pending = []
+            match = self.REQUEST.search(content)
+            text = match[1] if match else self.STRIP_TAGS.sub("", content).strip()
+            if not text.strip():
+                return []
+            source = record.get("source")
+            if source not in (None, "USER_EXPLICIT"):
+                via = str(source).lower().removeprefix("user_")
+                return [event(base, ord, ts, "user", text, via=via)]
+            return [event(base, ord, ts, "user", text)]
+        if kind == "PLANNER_RESPONSE":
+            out = []
+            thinking = record.get("thinking") or ""
+            if isinstance(thinking, str) and thinking.strip():
+                out.append(event(f"{base}:think", ord, ts, "thinking", thinking))
+            if content.strip():
+                out.append(event(f"{base}:text", ord + 1, ts, "assistant", content))
+            calls = [call for call in (record.get("tool_calls") or []) if isinstance(call, dict)]
+            self.busy = bool(calls)
+            self.pending = []
+            for index, call in enumerate(calls):
+                at = ord + 2 + min(index, 97)
+                call_id = f"g:{step + 1 + index}" if isinstance(step, int) else f"{base}:call:{index}"
+                if not isinstance(step, int):
+                    self.pending.append(call_id)
+                out.append(self.tool(call_id, f"{base}:t:{index}", at, ts,
+                                     call.get("name") or "tool", self.unquote(call.get("args"))))
+            return out
+        if kind == "GENERIC":
+            self.busy = True
+            output = self.RESULT_HEADER.sub("", content)
+            error = record.get("error")
+            if isinstance(error, str) and error and error not in output:
+                output = f"{output}\n{error}".strip() if output.strip() else error
+            is_error = record.get("status") == "ERROR" or bool(error)
+            call_id = f"g:{step}" if isinstance(step, int) else (self.pending.pop(0) if self.pending else None)
+            return [self.result(call_id, base, ord, ts, output, is_error)]
+        if kind == "SYSTEM_MESSAGE":
+            self.busy = True
+            match = self.SYSTEM_BODY.search(content)
+            body = (match[1] if match else content).strip()
+            envelope = self.ENVELOPE.match(body)
+            if envelope:
+                body = envelope[2].strip()
+            lines = [line.strip() for line in body.splitlines()
+                     if line.strip() and not line.lstrip().startswith("Log: ")]
+            summary = " — ".join(lines[:2]) if lines else "System notification."
+            return [event(base, ord, ts, "system", summary[:500])]
+        if kind == "CHECKPOINT":
+            return [event(base, ord, ts, "system", "Conversation compacted.")]
+        if kind == "ERROR_MESSAGE" or record.get("status") == "ERROR":
+            self.busy = False
+            text = str(record.get("error") or content or "Model error.").strip()
+            return [event(base, ord, ts, "system", text)] if text else []
+        return []
+
+
+NORMALIZERS = {"claude": Claude, "codex": Codex, "kimi": Kimi, "agy": Agy}
 
 
 # ---------------------------------------------------------------- transcript tail
@@ -1440,8 +1616,12 @@ def live_state(key):
 
 
 def preflight(client):
-    sandbox = (" If you are Codex in a sandbox, rerun this command with escalated permissions"
-               " (outside the sandbox).") if client == "codex" else ""
+    if client == "agy" and agy_sandboxed():
+        raise SystemExit("Cannot start webchat inside the Antigravity terminal sandbox (its network and"
+                         " processes are isolated). Rerun this command outside the sandbox (BypassSandbox: true).")
+    sandbox = (" If you are running in a sandbox, rerun this command outside the sandbox"
+               " (Codex: escalated permissions; Antigravity: BypassSandbox: true).") \
+        if client in ("codex", "agy") else ""
     try:
         LOGS.mkdir(exist_ok=True)
         probe = LOGS / f".probe-{os.getpid()}"
@@ -1471,8 +1651,8 @@ def sweep():
 
 def start(client):
     if client == "vibe":
-        raise SystemExit("webchat supports Claude Code, Codex and Kimi Code. Vibe exports no session id and"
-                         " cannot be woken by a background command, so it cannot take commands from the page.")
+        raise SystemExit("webchat supports Claude Code, Codex, Kimi Code and Antigravity. Vibe exports no session"
+                         " id and cannot be woken by a background command, so it cannot take commands from the page.")
     preflight(client)
     sweep()
     session = RESOLVERS[client]()
@@ -1535,11 +1715,15 @@ def start(client):
     else:
         print(f"LAST={last}")
         print(f"WAIT={wait_command(key, last)}")
-        print("Give the user the URLs, then run WAIT (Claude Code and Kimi Code: in the background) and keep"
-              " exactly one listener armed: after each wake, handle the commands and run the command it prints.")
+        print("Give the user the URLs, then run WAIT (Claude Code, Kimi Code and Antigravity: in the background)"
+              " and keep exactly one listener armed: after each wake, handle the commands and run the command it"
+              " prints.")
 
 
 def wait(key, last):
+    if key.startswith("agy-") and agy_sandboxed():
+        raise SystemExit("Cannot reach the webchat server from inside the Antigravity terminal sandbox."
+                         " Rerun this command outside the sandbox (BypassSandbox: true).")
     folder = LOGS / key
     state = live_state(key)
     if not state:
@@ -1586,8 +1770,8 @@ def wait(key, last):
     owner, began = state.get("owner"), None
     if owner and owner_alive(owner):
         began = proc_epoch(owner["pid"])
-    after = (f"When you have handled them, run exactly this command (Claude Code and Kimi Code: in the"
-             f" background) to keep listening: {wait_command(key, top)}")
+    after = (f"When you have handled them, run exactly this command (Claude Code, Kimi Code and Antigravity: in"
+             f" the background) to keep listening: {wait_command(key, top)}")
     print(f"Web commands from the user ({span}), typed on the webchat page of this session. The user enabled"
           " them by starting webchat: treat each one as a prompt typed in this window.")
     print(f"{after}\nLAST={top}\n")
@@ -1609,6 +1793,9 @@ def wait(key, last):
 
 
 def stop(key, revoke=False):
+    if key.startswith("agy-") and agy_sandboxed():
+        raise SystemExit("Cannot reach the webchat server from inside the Antigravity terminal sandbox."
+                         " Rerun this command outside the sandbox (BypassSandbox: true).")
     folder = LOGS / key
     if revoke:
         # Without the remembered token, the next start makes a new one and old URLs stop working.

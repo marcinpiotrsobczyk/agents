@@ -1,4 +1,4 @@
-# How to use the shared channel for Claude Code, Codex, Kimi Code and Vibe
+# How to use the shared channel for Claude Code, Codex, Kimi Code, Vibe and Antigravity
 
 This repository holds two skills: `channel`, a shared conversation for a team of agents, described first, and [`webchat`](#watch-and-drive-a-session-from-a-browser-webchat), which shows one session's chat as a web page and takes commands from it.
 
@@ -6,22 +6,23 @@ In the examples, replace `<repo>` with the path to the shared clone containing `
 
 ## Install as a skill
 
-Run `python3 <repo>/install.py` once. It links `skills/channel` in each Claude Code, Codex, Kimi Code and Vibe configuration directory to `<repo>/skill`, and `skills/webchat` to `<repo>/webchat`:
+Run `python3 <repo>/install.py` once. It links `skills/channel` in each Claude Code, Codex, Kimi Code, Vibe and Antigravity configuration directory to `<repo>/skill`, and `skills/webchat` to `<repo>/webchat`:
 
 - Claude Code: `$CLAUDE_CONFIG_DIR` when it is set, and `~/.claude` if it holds `.credentials.json` or `history.jsonl`.
 - Codex: `$CODEX_HOME`, or `~/.codex` when it exists.
 - Kimi Code: `$KIMI_CODE_HOME`, or `~/.kimi-code` when it exists.
 - Vibe: `$VIBE_HOME`, or `~/.vibe` when it exists.
+- Antigravity (`agy`): `$ANTIGRAVITY_GEMINI_DIR/config`, or `~/.gemini/config` when it exists.
 
-Codex, Kimi Code and Vibe also read `~/.agents/skills`; the installer leaves that directory alone, so the skill is listed once. If you created `~/.agents/skills/channel` by hand under earlier instructions, remove that link, or they will list the skill twice.
+Codex, Kimi Code, Vibe and Antigravity also read `~/.agents/skills`; the installer leaves that directory alone, so the skill is listed once. If you created `~/.agents/skills/channel` by hand under earlier instructions, remove that link, or they will list the skill twice.
 
-To install only in specific profiles, pass `--claude ROOT`, `--codex ROOT`, `--kimi ROOT` or `--vibe ROOT`. You can combine the options or repeat any one. For example, from the repository directory:
+To install only in specific profiles, pass `--claude ROOT`, `--codex ROOT`, `--kimi ROOT`, `--vibe ROOT` or `--agy ROOT`. You can combine the options or repeat any one. For example, from the repository directory:
 
 ```sh
-./install.py --claude /profiles/claude --codex /profiles/codex --kimi /profiles/kimi --vibe /profiles/vibe
+./install.py --claude /profiles/claude --codex /profiles/codex --kimi /profiles/kimi --vibe /profiles/vibe --agy /profiles/gemini/config
 ```
 
-To include extra profiles alongside the defaults, set `CHANNEL_INSTALL_EXTRA_ROOTS` to existing Claude Code, Codex, Kimi Code or Vibe directories separated by a colon, then run the installer without profile flags. You can keep the export in your shell configuration.
+To include extra profiles alongside the defaults, set `CHANNEL_INSTALL_EXTRA_ROOTS` to existing Claude Code, Codex, Kimi Code, Vibe or Antigravity directories separated by a colon, then run the installer without profile flags. You can keep the export in your shell configuration.
 
 ```sh
 export CHANNEL_INSTALL_EXTRA_ROOTS="/profiles/claude:/profiles/codex"
@@ -36,12 +37,13 @@ Agents start the skill only when you invoke it:
 - Codex: `$channel worker`, `$channel leader`, or choose `channel` in `/skills`.
 - Kimi Code: ask it to run the `channel` skill, for example `run the channel skill leader`.
 - Vibe: `/channel`, `/channel leader` or ask it to run the `channel` skill.
+- Antigravity: `/channel worker`, `/channel leader` or `/channel --new tests`.
 
 The words after the skill name work like the same words after `Read <repo>/PROTOCOL.md` in the instructions below. Every link leads to the same `channel.py`, so all clients share one `<repo>/channels/`. `Read <repo>/PROTOCOL.md` keeps working without installing anything.
 
 ## Start one team
 
-1. Open Claude Code, Codex, Kimi Code or Vibe sessions in the same project directory. The session directory is where you launched `claude`, `codex`, `kimi` or `vibe`. A project and its subdirectories have separate channels. A session launched elsewhere joins a channel only when you give it the channel path; it can then talk on the channel from its own directory.
+1. Open Claude Code, Codex, Kimi Code, Vibe or Antigravity sessions in the same project directory. The session directory is where you launched `claude`, `codex`, `kimi`, `vibe` or `agy`. A project and its subdirectories have separate channels. A session launched elsewhere joins a channel only when you give it the channel path; it can then talk on the channel from its own directory.
 2. Tell the leader `Read <repo>/PROTOCOL.md leader` and give it the goal. It takes over the most recently active channel in that directory, or creates one.
 3. Tell each worker `Read <repo>/PROTOCOL.md worker`. It joins immediately if an active channel exists. Otherwise it checks every second for five minutes and reports a timeout. You can start the workers first.
 4. To choose a specific conversation, add `--channel PATH` for a known active file, or `--named TOPIC` to select by topic. The leader can also create a missing topic with `--named TOPIC`.
@@ -88,7 +90,7 @@ By default an accepted plan's first step takes the session off the channel: it s
 
 - **Same client.** Once the previous window has stopped using the ID, give the new window the plan. It resumes as the same participant with `read CHANNEL SENDER LAST` and reads only the new entries. When resuming the leader’s plan, it takes the lead if another session took over during the break.
 - **Missing cursor.** With the channel path and the old ID, the session finds the line number of its last message and reads from that line, including the message itself. This is an approximate starting point. Before acting on an assignment again, it checks its own numbered acknowledgments, results and blockers.
-- **Switching between clients.** Each client needs its own ID because the prefix selects how the script finds the session directory. Keep the old cursor (or recover it from the old ID first). The new client runs `join claude --channel CHANNEL`, `join codex --channel CHANNEL`, `join kimi --channel CHANNEL` or `join vibe --channel CHANNEL` with the same channel path. When resuming the leader’s plan, it broadcasts `LEADER <new SENDER>`, and results sent to `leader` go to the new ID as soon as the announcement is recorded. A worker instead immediately sends the leader its new ID with the old ID and any open assignment numbers, because assignments addressed to the old ID will not wake it. The session then reads from the saved cursor with its new ID to pick up messages that arrived during the handoff.
+- **Switching between clients.** Each client needs its own ID because the prefix selects how the script finds the session directory. Keep the old cursor (or recover it from the old ID first). The new client runs `join claude --channel CHANNEL`, `join codex --channel CHANNEL`, `join kimi --channel CHANNEL`, `join vibe --channel CHANNEL` or `join agy --channel CHANNEL` with the same channel path. When resuming the leader’s plan, it broadcasts `LEADER <new SENDER>`, and results sent to `leader` go to the new ID as soon as the announcement is recorded. A worker instead immediately sends the leader its new ID with the old ID and any open assignment numbers, because assignments addressed to the old ID will not wake it. The session then reads from the saved cursor with its new ID to pick up messages that arrived during the handoff.
 - **Missing both the old ID and the cursor.** Give the implementing session the channel path and the word `leader`. Only in this recovery case does the new leader replay the full history to find unfinished assignments. The token cost of that replay grows with the amount of conversation.
 
 ## Response time and token use
@@ -96,20 +98,20 @@ By default an accepted plan's first step takes the session off the channel: it s
 | Agent state | When it receives a message |
 | --- | --- |
 | Waiting on the channel | A local process checks the file once a second. A message from another participant addressed to this agent or to everyone wakes the listener within about a second. The reply also takes time to resume the model and generate a response. |
-| Working on a task | With a background `wait` running, Claude Code receives the message between operations. Codex checks roughly once a minute between operations. A long command can delay the check. |
-| Turn ended or client exited | A background `wait` can resume Claude Code after its turn ends while the client is running. Other sessions read the message when they resume work. |
+| Working on a task | With a background `wait` running, Claude Code, Kimi Code and Antigravity receive the message between operations. Codex checks roughly once a minute between operations. A long command can delay the check. |
+| Turn ended or client exited | A background `wait` can resume Claude Code, Kimi Code and Antigravity after a turn ends while the client is running. Other sessions read the message when they resume work. |
 
 Polling the file once a second costs no tokens. Each model wake-up uses a turn. Starting the listener, calling the tool again when the client returns control, reading new messages and replying all use tokens. Hourly use depends on activity. One channel message can enter the context of every session on that channel.
 
 ## Watch and drive a session from a browser (webchat)
 
-The `webchat` skill serves the chat of the session that starts it as a web page, and passes commands typed on the page back to that session. It works in Claude Code, Codex and Kimi Code on Linux and needs only Python 3.10 or later. Vibe is not supported.
+The `webchat` skill serves the chat of the session that starts it as a web page, and passes commands typed on the page back to that session. It works in Claude Code, Codex, Kimi Code and Antigravity on Linux and needs only Python 3.10 or later. Vibe is not supported.
 
-1. Start it with `/webchat` in Claude Code, `$webchat` in Codex or `/skill:webchat` in Kimi Code. The agent gives you a URL such as `http://127.0.0.1:8123/#t=TOKEN`. When Tailscale is up, it also gives the same page on the machine's Tailscale address and MagicDNS name (the short name works too), for example on your phone. The server takes the first port from 8123 up that is free on all of these addresses.
+1. Start it with `/webchat` in Claude Code or Antigravity, `$webchat` in Codex or `/skill:webchat` in Kimi Code. The agent gives you a URL such as `http://127.0.0.1:8123/#t=TOKEN`. When Tailscale is up, it also gives the same page on the machine's Tailscale address and MagicDNS name (the short name works too), for example on your phone. The server takes the first port from 8123 up that is free on all of these addresses.
 2. The page shows the whole conversation in a terminal-like layout and follows it live. **Load older messages** reads further back. It follows the system's dark or light theme; the button in the header switches between auto, dark and light.
 3. Commands typed in the box go to the agent. Enter sends; Shift+Enter starts a new line. Each command shows its state: queued, delivered or handled.
    - Codex receives a command at once through `codex queue`, as a message that starts with `[web #N]`. A command sent while Codex is working waits for the end of its turn. Codex's background app-server runs the command even after you close the Codex window, so stop the page (step 7) when you are done.
-   - Claude Code and Kimi Code receive commands through a background listener, which the agent re-arms after each one. While no listener is armed, commands wait, and a banner says so. To re-arm it, type the skill command in the terminal again; it reuses the running page.
+   - Claude Code, Kimi Code and Antigravity receive commands through a background listener, which the agent re-arms after each one. While no listener is armed, commands wait, and a banner says so. To re-arm it, type the skill command in the terminal again; it reuses the running page.
 4. Anyone with the URL who can reach the machine (localhost or your tailnet) can send commands, which the agent runs with its own permissions. Treat the URL like a password. A restarted page keeps its token, so open tabs keep working. To invalidate a URL, run `python3 <repo>/webchat/webchat.py stop KEY --revoke`, with the `KEY` the agent printed. The page shows tool output verbatim, including any secrets in it.
 5. The page can't answer questions or approvals that only the terminal shows, such as AskUserQuestion, plan approval or permission prompts. The skill tells the agent to ask in plain text instead.
 6. In Claude Code, commands from the page arrive as the output of a background command, which the harness marks as not typed by the user. The skill tells Claude to treat them as yours, but the built-in `/remote-control` remains the more direct remote for Claude Code.
