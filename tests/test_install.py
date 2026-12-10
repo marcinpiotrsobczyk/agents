@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import shutil
@@ -8,6 +9,11 @@ import unittest
 
 
 REPO = Path(__file__).resolve().parents[1]
+
+
+def proc_start(pid):
+    data = Path(f"/proc/{pid}/stat").read_bytes()
+    return int(data[data.rindex(b")") + 2:].split()[19])
 
 
 class Sandbox(unittest.TestCase):
@@ -29,8 +35,8 @@ class Sandbox(unittest.TestCase):
         self.home.mkdir()
         self.env = {key: value for key, value in os.environ.items()
                     if key not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "VIBE_HOME",
-                                   "ANTIGRAVITY_GEMINI_DIR", "QWEN_CONFIG_DIR", "CLAUDE_PID", "QWEN_PID",
-                                   "CHANNEL_INSTALL_EXTRA_ROOTS")}
+                                   "ANTIGRAVITY_GEMINI_DIR", "QWEN_CONFIG_DIR", "GROK_HOME", "GROK_SESSION_ID",
+                                   "CLAUDE_PID", "QWEN_PID", "CHANNEL_INSTALL_EXTRA_ROOTS")}
         self.env.update(HOME=str(self.home), CHANNEL_INSTALL_TEST_HOME=str(self.home))
 
     def install(self, *args, check=True):
@@ -83,16 +89,18 @@ class InstallTests(Sandbox):
         vibe = self.profile(".vibe")
         agy = self.profile(".gemini/config")
         qwen = self.profile(".qwen")
+        grok = self.profile(".grok")
         project = self.profile("work/project/.claude")
         project_agy = self.profile("work/project/.gemini/config")
         project_qwen = self.profile("work/project/.qwen")
+        project_grok = self.profile("work/project/.grok")
         too_deep = self.profile("a/b/c/.claude", ".credentials.json")
         result = self.install()
-        for root in (main, codex, kimi, vibe, agy, qwen):
+        for root in (main, codex, kimi, vibe, agy, qwen, grok):
             self.assertLinked(root)
-        for root in (other, deepest, project, project_agy, project_qwen, too_deep):
+        for root in (other, deepest, project, project_agy, project_qwen, project_grok, too_deep):
             self.assertFalse(os.path.lexists(root / "skills"))
-        self.assertEqual(len(self.created(result.stdout)), 12)
+        self.assertEqual(len(self.created(result.stdout)), 14)
 
     def test_bare_gemini_directory_without_config_is_ignored(self):
         gemini = self.profile(".gemini")
@@ -130,16 +138,18 @@ class InstallTests(Sandbox):
         default_vibe = self.profile(".vibe")
         default_agy = self.profile(".gemini/config")
         default_qwen = self.profile(".qwen")
+        default_grok = self.profile(".grok")
         claude = self.profile("custom-claude")
         codex = self.profile("custom-codex")
         kimi = self.profile("custom-kimi")
         vibe = self.profile("custom-vibe")
         agy = self.profile("custom-gemini/config")
         qwen = self.profile("custom-qwen")
+        grok = self.profile("custom-grok")
         self.env.update(CLAUDE_CONFIG_DIR=str(claude), CODEX_HOME=str(codex),
                         KIMI_CODE_HOME=str(kimi), VIBE_HOME=str(vibe),
                         ANTIGRAVITY_GEMINI_DIR=str(self.home / "custom-gemini"),
-                        QWEN_CONFIG_DIR=str(qwen))
+                        QWEN_CONFIG_DIR=str(qwen), GROK_HOME=str(grok))
         self.install()
         self.assertLinked(claude)
         self.assertLinked(codex)
@@ -147,11 +157,13 @@ class InstallTests(Sandbox):
         self.assertLinked(vibe)
         self.assertLinked(agy)
         self.assertLinked(qwen)
+        self.assertLinked(grok)
         self.assertFalse(os.path.lexists(default_codex / "skills"))
         self.assertFalse(os.path.lexists(default_kimi / "skills"))
         self.assertFalse(os.path.lexists(default_vibe / "skills"))
         self.assertFalse(os.path.lexists(default_agy / "skills"))
         self.assertFalse(os.path.lexists(default_qwen / "skills"))
+        self.assertFalse(os.path.lexists(default_grok / "skills"))
 
     def test_explicit_roots_disable_autodetection(self):
         marked = self.profile(".claude", ".credentials.json")
@@ -160,21 +172,22 @@ class InstallTests(Sandbox):
         default_vibe = self.profile(".vibe")
         default_agy = self.profile(".gemini/config")
         default_qwen = self.profile(".qwen")
+        default_grok = self.profile(".grok")
         configured = self.profile("configured", "history.jsonl")
         configured_agy = self.profile("configured-gemini/config")
         extra = self.profile("extra")
         self.env.update(CLAUDE_CONFIG_DIR=str(configured), CODEX_HOME=str(configured),
                         KIMI_CODE_HOME=str(configured), VIBE_HOME=str(configured),
                         ANTIGRAVITY_GEMINI_DIR=str(self.home / "configured-gemini"),
-                        QWEN_CONFIG_DIR=str(configured))
+                        QWEN_CONFIG_DIR=str(configured), GROK_HOME=str(configured))
         self.env["CHANNEL_INSTALL_EXTRA_ROOTS"] = str(extra)
-        for option in ("--claude", "--codex", "--kimi", "--vibe", "--agy", "--qwen"):
+        for option in ("--claude", "--codex", "--kimi", "--vibe", "--agy", "--qwen", "--grok"):
             with self.subTest(option=option):
                 clean = self.profile(f"clean{option}")
                 result = self.install(option, clean)
                 self.assertLinked(clean)
                 self.assertEqual(len(self.created(result.stdout)), 2)
-        for root in (marked, default_codex, default_kimi, default_vibe, default_agy, default_qwen,
+        for root in (marked, default_codex, default_kimi, default_vibe, default_agy, default_qwen, default_grok,
                      configured, configured_agy, extra):
             self.assertFalse(os.path.lexists(root / "skills"))
 
@@ -266,7 +279,8 @@ class InstallTests(Sandbox):
         self.env["CHANNEL_INSTALL_EXTRA_ROOTS"] = os.pathsep
         result = self.install(check=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("--claude ROOT, --codex ROOT, --kimi ROOT, --vibe ROOT, --agy ROOT or --qwen ROOT", result.stderr)
+        self.assertIn("--claude ROOT, --codex ROOT, --kimi ROOT, --vibe ROOT, --agy ROOT, --qwen ROOT"
+                      " or --grok ROOT", result.stderr)
         self.assertFalse(os.path.lexists(root / "skills"))
         self.assertFalse(os.path.lexists(gemini / "config"))
 
@@ -302,6 +316,7 @@ class SkillTests(Sandbox):
         vibe = self.profile(".vibe")
         agy = self.profile(".gemini/config")
         qwen = self.profile(".qwen")
+        grok = self.profile(".grok")
         self.install()
         session = self.base / "session"
         session.mkdir()
@@ -319,7 +334,12 @@ class SkillTests(Sandbox):
         fourth = self.join(vibe / "skills" / "channel" / "channel.py", "vibe", session)
         fifth = self.join(agy / "skills" / "channel" / "channel.py", "agy", session)
         sixth = self.join(self.skill / "channel.py", "codex", session)
-        for joined in (second, third, fourth, fifth, sixth, seventh):
+        (grok / "active_sessions.json").write_text(json.dumps([{
+            "session_id": "11111111-2222-3333-4444-555555555555",
+            "pid": os.getpid(), "pid_start": proc_start(os.getpid()), "cwd": str(session),
+        }]))
+        eighth = self.join(grok / "skills" / "channel" / "channel.py", "grok", self.base, GROK_HOME=str(grok))
+        for joined in (second, third, fourth, fifth, sixth, seventh, eighth):
             self.assertEqual(first["CHANNEL"], joined["CHANNEL"])
         self.assertEqual(Path(first["CHANNEL"]).parent.parent, self.repo / "channels")
         for stray in (self.skill / "channels", session / "channels"):

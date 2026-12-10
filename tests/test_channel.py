@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 import fcntl
+import json
 import os
 from pathlib import Path
 import select
@@ -12,6 +13,13 @@ import unittest
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "channel.py"
+
+
+def proc_start(pid):
+    data = Path(f"/proc/{pid}/stat").read_bytes()
+    return int(data[data.rindex(b")") + 2:].split()[19])
+
+
 MISSING = "Channel is missing"
 # Runs the CLI given after it, printing "locking" just before every flock call.
 LAUNCHER = """
@@ -414,6 +422,71 @@ finally:
                 self.assertIn(f"\t{joined['SENDER']}\t*\thello\n", read)
             finally:
                 qwen.terminate()
+
+    @unittest.skipUnless(Path("/proc/self/cwd").exists(), "Grok session lookup requires Linux")
+    def test_grok_uses_the_registry_cwd_not_the_shell_cwd(self):
+        home = self.directory / "grok-home"
+        home.mkdir()
+        elsewhere = self.directory / "elsewhere"
+        elsewhere.mkdir()
+        self.env["GROK_HOME"] = str(home)
+        self.env.pop("GROK_SESSION_ID", None)
+        (home / "active_sessions.json").write_text(json.dumps([{
+            "session_id": "11111111-2222-3333-4444-555555555555",
+            "pid": os.getpid(), "pid_start": proc_start(os.getpid()), "cwd": str(self.directory),
+        }]))
+        # The shell is elsewhere; the registry cwd is the channel's directory, so the leader takes that channel.
+        joined = self.join("grok", "--leader", cwd=elsewhere)
+        self.assertTrue(joined["SENDER"].startswith("grok-"))
+        self.assertEqual(joined["CHANNEL"], str(self.channel))
+        self.assertEqual(joined["DIR"], str(self.directory))
+
+        # GROK_SESSION_ID selects that live row even when the process is not an ancestor.
+        with subprocess.Popen([sys.executable, "-c", "input()"], cwd=elsewhere, stdin=subprocess.PIPE) as other:
+            try:
+                chosen = self.directory / "chosen"
+                chosen.mkdir()
+                (home / "active_sessions.json").write_text(json.dumps([
+                    {"session_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "pid": os.getpid(),
+                     "pid_start": proc_start(os.getpid()), "cwd": str(elsewhere)},
+                    {"session_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "pid": other.pid,
+                     "pid_start": proc_start(other.pid), "cwd": str(chosen)},
+                ]))
+                self.env["GROK_SESSION_ID"] = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+                picked = self.join("grok", "--leader", cwd=elsewhere)
+                self.assertEqual(picked["DIR"], str(chosen))
+                self.assertNotEqual(picked["CHANNEL"], str(self.channel))
+            finally:
+                other.terminate()
+                self.env.pop("GROK_SESSION_ID", None)
+
+    @unittest.skipUnless(Path("/proc/self/cwd").exists(), "Grok session lookup requires Linux")
+    def test_grok_rejects_a_stale_pid_a_missing_registry_and_disagreeing_directories(self):
+        home = self.directory / "grok-home"
+        home.mkdir()
+        self.env["GROK_HOME"] = str(home)
+        self.env.pop("GROK_SESSION_ID", None)
+        missing = self.cli("join", "grok", "--channel", self.channel, check=False)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("active_sessions.json", missing.stderr)
+
+        (home / "active_sessions.json").write_text(json.dumps([{
+            "session_id": "11111111-2222-3333-4444-555555555555",
+            "pid": os.getpid(), "pid_start": proc_start(os.getpid()) + 1, "cwd": str(self.directory),
+        }]))
+        stale = self.cli("join", "grok", "--channel", self.channel, check=False)
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertIn("active_sessions.json", stale.stderr)
+
+        (home / "active_sessions.json").write_text(json.dumps([
+            {"session_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "pid": os.getpid(),
+             "pid_start": proc_start(os.getpid()), "cwd": str(self.directory)},
+            {"session_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "pid": os.getpid(),
+             "pid_start": proc_start(os.getpid()), "cwd": str(self.directory / "other")},
+        ]))
+        conflict = self.cli("join", "grok", "--channel", self.channel, check=False)
+        self.assertNotEqual(conflict.returncode, 0)
+        self.assertIn("GROK_SESSION_ID", conflict.stderr)
 
     @unittest.skipUnless(Path("/proc/self/cwd").exists(), "Claude session lookup requires Linux")
     def test_switch_client_uses_saved_cursor(self):

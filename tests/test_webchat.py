@@ -20,6 +20,11 @@ SESSION = "11111111-2222-3333-4444-555555555555"
 THREAD = "01a257c5-6829-7d00-8485-7b38888a8ed4"
 
 
+def proc_start(pid):
+    data = Path(f"/proc/{pid}/stat").read_bytes()
+    return int(data[data.rindex(b")") + 2:].split()[19])
+
+
 def load(path):
     spec = importlib.util.spec_from_file_location("webchat_under_test", path)
     module = importlib.util.module_from_spec(spec)
@@ -88,7 +93,7 @@ class Sandbox(unittest.TestCase):
         self.qwen_home = self.base / "qwen"
         (self.qwen_home / "projects" / "p").mkdir(parents=True)
         self.env = {key: value for key, value in os.environ.items()
-                    if not key.startswith(("CLAUDE", "CODEX", "KIMI", "WEBCHAT", "ANTIGRAVITY", "QWEN"))}
+                    if not key.startswith(("CLAUDE", "CODEX", "KIMI", "WEBCHAT", "ANTIGRAVITY", "QWEN", "GROK"))}
         self.env.update(HOME=str(self.base / "home"), CLAUDE_CONFIG_DIR=str(self.claude_home),
                         CODEX_HOME=str(self.base / "codex"), KIMI_CODE_HOME=str(self.base / "kimi"),
                         ANTIGRAVITY_GEMINI_DIR=str(self.base / "gemini"), QWEN_CONFIG_DIR=str(self.qwen_home),
@@ -563,7 +568,7 @@ class AgyTests(Sandbox):
         self.call(info, "/api/send", "POST", {"text": "next task"})
         printed = self.run_script("wait", info["KEY"], 0).stdout
         self.assertIn("next task", printed)
-        self.assertIn("Antigravity and Qwen Code: in the background", printed)
+        self.assertIn("Antigravity, Qwen Code and Grok: in the background", printed)
         self.run_script("stop", info["KEY"])
 
     def test_agy_compact_transcript_fallback_and_owner_exit(self):
@@ -639,7 +644,7 @@ class QwenTests(Sandbox):
         self.call(info, "/api/send", "POST", {"text": "next task"})
         printed = self.run_script("wait", info["KEY"], 0).stdout
         self.assertIn("next task", printed)
-        self.assertIn("Qwen Code: in the background", printed)
+        self.assertIn("Qwen Code and Grok: in the background", printed)
         self.run_script("stop", info["KEY"])
         owner.kill()
         owner.wait()
@@ -675,6 +680,104 @@ class QwenTests(Sandbox):
         self.assertIn("QWEN_PID", missing.stderr)
         self.qwen_owner(SESSION)     # a live process, but no transcript under projects/
         refused = self.run_script("start", "qwen", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("transcript", refused.stderr)
+
+
+class GrokTests(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.grok_home = self.base / "grok"
+        self.grok_home.mkdir()
+        self.env["GROK_HOME"] = str(self.grok_home)
+
+    def register(self, session, cwd, pid=None):
+        pid = os.getpid() if pid is None else pid
+        start = proc_start(pid)
+        (self.grok_home / "active_sessions.json").write_text(json.dumps([{
+            "session_id": session, "pid": pid, "pid_start": start, "cwd": cwd,
+        }]))
+        return start
+
+    def host_transcript(self, session, records):
+        folder = self.grok_home / "agent-host" / "projects" / "p" / "agent-transcripts" / session
+        folder.mkdir(parents=True)
+        path = folder / f"{session}.jsonl"
+        path.write_text("".join(json.dumps(item) + "\n" for item in records))
+        return path
+
+    def test_host_transcript_is_preferred_and_wait_names_grok(self):
+        cwd = str(self.base / "work")
+        start = self.register(SESSION, cwd)
+        meta = self.grok_home / "agent-host" / "sessions" / SESSION
+        meta.mkdir(parents=True)
+        (meta / "meta.json").write_text(json.dumps({"title": "Install skills"}))
+        self.host_transcript(SESSION, [
+            {"role": "user", "message": {"content": [{"type": "text", "text": "<user_query>\nhi grok\n</user_query>"}]}},
+            {"role": "assistant", "message": {"content": [
+                {"type": "text", "text": "Hello."},
+                {"type": "tool_use", "id": "t1", "name": "Shell", "input": {"command": "git status"}},
+            ]}},
+        ])
+        # A CLI log for the same session must not win.
+        from urllib.parse import quote
+        cli = self.grok_home / "sessions" / quote(cwd, safe="") / SESSION
+        cli.mkdir(parents=True)
+        (cli / "updates.jsonl").write_text(json.dumps({
+            "method": "session/update",
+            "params": {"update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "from cli"}},
+                       "_meta": {"eventId": "s-1", "agentTimestampMs": 1}},
+        }) + "\n")
+        info = self.start("grok")
+        self.assertEqual(info["KEY"], f"grok-{os.getpid()}-{start}")
+        self.assertEqual(info["DELIVERY"], "wait")
+        data = self.events(info)
+        self.assertEqual(data["status"]["title"], "Install skills")
+        self.assertEqual(data["status"]["rearm"], "/webchat")
+        self.assertEqual(data["status"]["cwd"], cwd)
+        shown = [(event["kind"], event.get("text") or event.get("input")) for event in data["events"]]
+        self.assertEqual(shown, [("user", "hi grok"), ("assistant", "Hello."), ("tool", "git status")])
+        self.assertEqual(data["events"][2]["running"], False)
+        self.assertNotIn("from cli", json.dumps(shown))
+        self.call(info, "/api/send", "POST", {"text": "next task"})
+        printed = self.run_script("wait", info["KEY"], 0).stdout
+        self.assertIn("next task", printed)
+        self.assertIn("Grok: in the background", printed)
+        self.run_script("stop", info["KEY"])
+
+    def test_cli_updates_and_session_switch(self):
+        cwd = str(self.base / "work")
+        self.register(SESSION, cwd)
+        from urllib.parse import quote
+        folder = self.grok_home / "sessions" / quote(cwd, safe="") / SESSION
+        folder.mkdir(parents=True)
+        (folder / "summary.json").write_text(json.dumps({"generated_title": "CLI title", "session_summary": ""}))
+        (folder / "updates.jsonl").write_text(json.dumps({
+            "method": "session/update",
+            "params": {"update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "from cli"}},
+                       "_meta": {"eventId": "s-1", "agentTimestampMs": 1}},
+        }) + "\n")
+        info = self.start("grok")
+        self.assertEqual([event["text"] for event in self.events(info)["events"]], ["from cli"])
+        self.assertEqual(self.events(info)["status"]["title"], "CLI title")
+        other = "99999999-2222-3333-4444-555555555555"
+        self.host_transcript(other, [
+            {"role": "user", "message": {"content": [{"type": "text", "text": "<user_query>\nafter new\n</user_query>"}]}},
+        ])
+        self.register(other, cwd)
+        data = until(lambda: (lambda found: found if found and "after new" in json.dumps(found) else None)(self.events(info)))
+        self.assertTrue(data)
+        self.assertTrue(data["status"]["cleared"])
+        self.assertTrue(any(event.get("text") == "after new" for event in data["events"]))
+        self.assertEqual(self.start("grok")["SERVER"], "reused")
+        self.run_script("stop", info["KEY"])
+
+    def test_missing_registry_and_transcript(self):
+        missing = self.run_script("start", "grok", check=False)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("active_sessions.json", missing.stderr)
+        self.register(SESSION, str(self.base))
+        refused = self.run_script("start", "grok", check=False)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("transcript", refused.stderr)
 
@@ -1071,6 +1174,75 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(by_key["s:12"]["kind"], "gone")
         self.assertTrue(by_key["s:10:t:0"]["running"])
         self.assertEqual((by_key["s:10:t:1"]["output"], by_key["s:10:t:1"]["running"]), ("late result", False))
+
+    def test_grok_host_and_acp_records(self):
+        events, _ = self.feed("grok", [
+            {"role": "user", "message": {"content": [{"type": "text", "text":
+                "<timestamp>t</timestamp>\n<user_query>\ninstall for grok\n</user_query>"}]}},
+            {"role": "user", "message": {"content": [{"type": "text", "text": "<system-reminder>\nskills\n</system-reminder>"}]}},
+            {"role": "assistant", "message": {"content": [
+                {"type": "thinking", "thinking": "Checking."},
+                {"type": "text", "text": "Running."},
+                {"type": "tool_use", "id": "t1", "name": "Shell", "input": {"command": "git status"}},
+            ]}},
+            {"role": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "clean"},
+            ]}},
+        ])
+        shown = [(made["kind"], made.get("text") or made.get("input")) for made in events]
+        self.assertEqual(shown, [
+            ("user", "install for grok"),
+            ("thinking", "Checking."),
+            ("assistant", "Running."),
+            ("tool", "git status"),
+        ])
+        self.assertEqual((events[3]["output"], events[3]["running"]), ("clean", False))
+
+        def acp(kind, event_id, **update):
+            return {"timestamp": 1700000000, "method": "session/update", "params": {
+                "update": {"sessionUpdate": kind, **update},
+                "_meta": {"eventId": event_id, "agentTimestampMs": 1700000000000},
+            }}
+
+        acp_events, _ = self.feed("grok", [
+            acp("user_message_chunk", "s-1", content={"type": "text", "text": "hel"}),
+            acp("user_message_chunk", "s-2", content={"type": "text", "text": "lo"}),
+            acp("user_message_chunk", "s-4", content={"type": "text", "text": "!"}),
+            acp("agent_thought_chunk", "s-5", content={"type": "text", "text": "think"}),
+            acp("agent_message_chunk", "s-6", content={"type": "text", "text": "Hi"}),
+            acp("agent_message_chunk", "s-7", content={"type": "text", "text": " there"}),
+            acp("tool_call", "s-8", toolCallId="c1", title="Shell", status="pending", rawInput={"command": "ls"}),
+            acp("tool_call_update", "s-9", toolCallId="c1", status="completed", rawOutput="ok"),
+            acp("hook_execution", "s-10"),
+            {"method": "_x.ai/session/update", "params": {"update": {"sessionUpdate": "hook_execution"},
+                                                          "_meta": {"eventId": "s-11"}}},
+        ])
+        acp_shown = [(made["kind"], made.get("text") or made.get("input")) for made in acp_events]
+        self.assertEqual(acp_shown, [
+            ("user", "hello"),
+            ("user", "!"),
+            ("thinking", "think"),
+            ("assistant", "Hi there"),
+            ("tool", "ls"),
+        ])
+        self.assertEqual((acp_events[4]["output"], acp_events[4]["running"]), ("ok", False))
+
+    def test_grok_cli_transcript_uses_the_cwd_marker_when_the_name_is_too_long(self):
+        from urllib.parse import quote
+        cwd = "/" + ("directory-" * 40)
+        self.assertGreater(len(quote(cwd, safe="").encode()), 255)
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(home, ignore_errors=True))
+        group = home / "sessions" / "slug-hash"
+        folder = group / SESSION
+        folder.mkdir(parents=True)
+        (group / ".cwd").write_text(cwd + "\n")
+        (folder / "updates.jsonl").write_text("{}\n")
+        (folder / "summary.json").write_text(json.dumps({"session_summary": "long path"}))
+        found = self.webchat.grok_cli_transcript(home, cwd, SESSION)
+        self.assertEqual(found, folder / "updates.jsonl")
+        self.assertIsNone(self.webchat.grok_cli_transcript(home, "/short", SESSION))
+        self.assertEqual(self.webchat.grok_title(home, SESSION, str(found)), "long path")
 
 
 class PageTests(unittest.TestCase):

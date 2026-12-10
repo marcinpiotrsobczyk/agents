@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Show the chat of the agent session that runs this script as a web page, and pass commands typed there back to it.
 
-  start {claude,codex,kimi,agy,qwen}  start or reuse this session's server, print its URLs and how commands reach the agent
+  start {claude,codex,kimi,agy,qwen,grok}  start or reuse this session's server, print its URLs and how commands reach the agent
   wait KEY LAST              wait for commands numbered above LAST, print them and exit
   stop KEY                   stop the server
   serve KEY NONCE            the server itself; start runs it
@@ -29,13 +29,15 @@ import subprocess
 import sys
 import threading
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 HERE = Path(__file__).resolve().parent
 LOGS = HERE.parent / "logs"
 SCRIPT = HERE / "webchat.py"
-CLIENTS = ("claude", "codex", "kimi", "agy", "qwen")
-REARM = {"claude": "/webchat", "codex": "$webchat", "kimi": "/skill:webchat", "agy": "/webchat", "qwen": "/webchat"}
+CLIENTS = ("claude", "codex", "kimi", "agy", "qwen", "grok")
+REARM = {"claude": "/webchat", "codex": "$webchat", "kimi": "/skill:webchat", "agy": "/webchat", "qwen": "/webchat",
+         "grok": "/webchat"}
+BACKGROUND = "Claude Code, Kimi Code, Antigravity, Qwen Code and Grok: in the background"
 PORT_BASE = int(os.environ.get("WEBCHAT_PORT_BASE") or 8123)
 PORT_TRIES = 100
 WINDOW = 32 << 20          # bytes of transcript read at once
@@ -49,7 +51,7 @@ WAIT_BYTES = 64 << 10      # and at most this much of their text, beyond the fir
 IDLE = 24 * 3600           # an ownerless (Codex) server exits after this long without activity
 START_WAIT = 8
 UNDELIVERED = 30
-KEY = re.compile(r"(claude|codex|kimi|agy|qwen)-[A-Za-z0-9_.-]{1,120}")
+KEY = re.compile(r"(claude|codex|kimi|agy|qwen|grok)-[A-Za-z0-9_.-]{1,120}")
 SAFE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 WEB = re.compile(r"\[web #(\d+)\] ?")
@@ -502,8 +504,129 @@ def resolve_qwen():
             "owner": {"pid": pid, "start": start}, "home": str(home), "cwd": cwd, "title": ""}
 
 
+def grok_home():
+    return Path(os.environ.get("GROK_HOME") or Path.home() / ".grok")
+
+
+def grok_rows():
+    """Live rows of active_sessions.json. A recycled pid, whose start time no longer matches, is dropped."""
+    try:
+        data = json.loads((grok_home() / "active_sessions.json").read_text())
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    rows = []
+    for row in data:
+        if not isinstance(row, dict):
+            continue
+        pid, start, cwd, session = row.get("pid"), row.get("pid_start"), row.get("cwd"), row.get("session_id")
+        if isinstance(pid, bool) or not isinstance(pid, int) or isinstance(start, bool) or not isinstance(start, int):
+            continue
+        if not isinstance(cwd, str) or not cwd or not isinstance(session, str) or not SAFE.fullmatch(session):
+            continue
+        if proc_start(pid) != start:
+            continue
+        rows.append({"pid": pid, "start": start, "cwd": cwd, "session": session})
+    return rows
+
+
+def grok_select(rows):
+    """The row for this call: GROK_SESSION_ID when it names a live row, otherwise the ancestor process."""
+    registry = grok_home() / "active_sessions.json"
+    wanted = os.environ.get("GROK_SESSION_ID") or ""
+    if wanted:
+        match = [row for row in rows if row["session"] == wanted]
+        if not match:
+            raise SystemExit("Cannot find the Grok session: GROK_SESSION_ID is not a live row in"
+                             f" {registry}, or /proc is unavailable (Linux only).")
+        return match[0]
+    ancestors, pid = set(), os.getpid()
+    while pid > 1:
+        ancestors.add(pid)
+        pid = parent(pid)
+    match = [row for row in rows if row["pid"] in ancestors]
+    if not match:
+        raise SystemExit("Cannot find the Grok session directory: no live row in"
+                         f" {registry} names an ancestor process, or /proc is unavailable (Linux only).")
+    if len({row["cwd"] for row in match}) != 1 or len({row["session"] for row in match}) != 1:
+        raise SystemExit("Cannot find the Grok session: several live sessions of this process are open."
+                         " Set GROK_SESSION_ID.")
+    return match[0]
+
+
+def grok_owner_row(owner):
+    """The single live row of the process that started this page, or None when that is ambiguous."""
+    if not owner:
+        return None
+    rows = [row for row in grok_rows() if row["pid"] == owner.get("pid") and row["start"] == owner.get("start")]
+    return rows[0] if len(rows) == 1 else None
+
+
+def grok_host_transcript(home, session):
+    root = home / "agent-host" / "projects"
+    if not root.is_dir():
+        return None
+    found = [path for path in root.glob(f"*/agent-transcripts/{session}/{session}.jsonl") if path.is_file()]
+    return max(found, key=lambda path: path.stat().st_mtime) if found else None
+
+
+def grok_cli_transcript(home, cwd, session):
+    """updates.jsonl under the URL-encoded cwd, or under the group whose .cwd file names it when that name is too long."""
+    sessions = home / "sessions"
+    encoded = quote(cwd, safe="")
+    if len(os.fsencode(encoded)) <= 255:
+        path = sessions / encoded / session / "updates.jsonl"
+        return path if path.is_file() else None
+    if not sessions.is_dir():
+        return None
+    for child in sessions.iterdir():
+        try:
+            recorded = (child / ".cwd").read_text().strip("\n")
+        except OSError:
+            continue
+        path = child / session / "updates.jsonl"
+        if recorded == cwd and path.is_file():
+            return path
+    return None
+
+
+def grok_transcript(home, row):
+    """The agent-host chat log when this session has one; otherwise the CLI's updates.jsonl."""
+    host = grok_host_transcript(home, row["session"])
+    if host:
+        return str(host)
+    cli = grok_cli_transcript(home, row["cwd"], row["session"])
+    return str(cli) if cli else None
+
+
+def grok_title(home, session, transcript):
+    meta = read_json(home / "agent-host" / "sessions" / session / "meta.json")
+    if isinstance(meta, dict) and isinstance(meta.get("title"), str) and meta["title"].strip():
+        return meta["title"].strip()
+    summary = read_json(Path(transcript).parent / "summary.json") if str(transcript).endswith("updates.jsonl") else None
+    if isinstance(summary, dict):
+        for key in ("generated_title", "session_summary"):
+            value = summary.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return ""
+
+
+def resolve_grok():
+    home = grok_home()
+    row = grok_select(grok_rows())
+    transcript = grok_transcript(home, row)
+    if not transcript:
+        raise SystemExit(f"Cannot find the transcript of Grok session {row['session']} under"
+                         f" {home}/agent-host or {home}/sessions.")
+    return {"client": "grok", "key": f"grok-{row['pid']}-{row['start']}", "transcript": transcript,
+            "session": row["session"], "owner": {"pid": row["pid"], "start": row["start"]},
+            "home": str(home), "cwd": row["cwd"], "title": grok_title(home, row["session"], transcript)}
+
+
 RESOLVERS = {"claude": resolve_claude, "codex": resolve_codex, "kimi": resolve_kimi, "agy": resolve_agy,
-             "qwen": resolve_qwen}
+             "qwen": resolve_qwen, "grok": resolve_grok}
 
 
 # ---------------------------------------------------------------- normalizers
@@ -993,8 +1116,150 @@ class Agy(Normalizer):
         return []
 
 
+class Grok(Normalizer):
+    """Agent-host transcripts (role/message) and the CLI's ACP updates.jsonl."""
+
+    USER_QUERY = re.compile(r"<user_query>\s*(.*?)\s*</user_query>", re.S)
+
+    def __init__(self):
+        super().__init__()
+        self.chunk = None
+
+    @staticmethod
+    def counter(event_id):
+        if not isinstance(event_id, str) or "-" not in event_id:
+            return None
+        tail = event_id.rsplit("-", 1)[-1]
+        return int(tail) if tail.isdigit() else None
+
+    @staticmethod
+    def chunk_text(content):
+        if isinstance(content, str):
+            return content
+        if isinstance(content, dict):
+            return content.get("text") or ""
+        if isinstance(content, list):
+            return "".join(Grok.chunk_text(part) for part in content)
+        return ""
+
+    def merge(self, key, ord, ts, kind, text):
+        previous = self.known.get(key)
+        joined = (previous["text"] if previous else "") + text
+        made = event(key, previous["ord"] if previous else ord, previous["ts"] if previous else ts, kind, joined)
+        self.known[key] = made
+        return made
+
+    def host(self, record, ord):
+        role = record.get("role")
+        content = (record.get("message") or {}).get("content")
+        blocks = content if isinstance(content, list) else [{"type": "text", "text": content or ""}]
+        ts = ms(record.get("timestamp"))
+        out = []
+        if role == "user":
+            self.busy = True
+            self.chunk = None
+            for index, block in enumerate(blocks):
+                if not isinstance(block, dict):
+                    continue
+                key, at = f"h:{ord}:{index}", ord + min(index, 99)
+                if block.get("type") == "tool_result":
+                    out.append(self.result(block.get("tool_use_id"), key, at, ts,
+                                           blocks_text(block.get("content")), block.get("is_error")))
+                    continue
+                if block.get("type") != "text":
+                    continue
+                text = block.get("text") or ""
+                match = self.USER_QUERY.search(text)
+                if match:
+                    text = match[1]
+                elif "<system-reminder>" in text:
+                    continue
+                if text.strip():
+                    out.append(event(key, at, ts, "user", text.strip()))
+            return out
+        if role != "assistant":
+            return []
+        for index, block in enumerate(blocks):
+            if not isinstance(block, dict):
+                continue
+            key, at, part = f"h:{ord}:{index}", ord + min(index, 99), block.get("type")
+            if part == "text" and (block.get("text") or "").strip():
+                out.append(event(key, at, ts, "assistant", block["text"]))
+            elif part == "thinking" and (block.get("thinking") or block.get("text") or "").strip():
+                out.append(event(key, at, ts, "thinking", block.get("thinking") or block["text"]))
+            elif part == "tool_use":
+                # This log records the call and, only sometimes, a later tool_result. Don't leave a spinner.
+                out.append(self.tool(block.get("id"), key, at, ts, block.get("name") or "tool",
+                                     block.get("input"), running=False))
+        self.busy = False
+        return out
+
+    def acp(self, record, ord):
+        params = record.get("params") if isinstance(record.get("params"), dict) else {}
+        update = params.get("update") if isinstance(params.get("update"), dict) else {}
+        kind = update.get("sessionUpdate")
+        meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+        event_id = meta.get("eventId") if isinstance(meta.get("eventId"), str) else None
+        ts = ms(meta.get("agentTimestampMs") or record.get("timestamp_us") or record.get("timestamp"))
+        if kind in ("agent_message_chunk", "agent_thought_chunk", "user_message_chunk"):
+            text = self.chunk_text(update.get("content"))
+            if not text:
+                return []
+            display = {"agent_message_chunk": "assistant", "agent_thought_chunk": "thinking",
+                       "user_message_chunk": "user"}[kind]
+            counter = self.counter(event_id)
+            if (self.chunk and self.chunk["kind"] == kind and counter is not None
+                    and counter == self.chunk["counter"] + 1):
+                self.chunk["counter"] = counter
+                key = self.chunk["key"]
+            else:
+                key = event_id or f"{kind}:{ord}"
+                self.chunk = {"kind": kind, "key": key, "counter": counter}
+            self.busy = display != "thinking"
+            return [self.merge(key, ord, ts, display, text)]
+        self.chunk = None
+        if kind == "tool_call":
+            call = update.get("toolCallId") or event_id or f"tool:{ord}"
+            status = update.get("status")
+            running = status not in ("completed", "failed", "cancelled")
+            data = update.get("rawInput")
+            if data in (None, "") and update.get("title"):
+                data = update["title"]
+            self.busy = bool(running)
+            name = update.get("title") or update.get("kind") or "tool"
+            return [self.tool(call, str(call), ord, ts, name, data if data not in (None, "") else "", running=running)]
+        if kind == "tool_call_update":
+            call = update.get("toolCallId")
+            output = update.get("rawOutput")
+            if not isinstance(output, str):
+                output = blocks_text(output) or (json.dumps(output, ensure_ascii=False) if output not in (None, "") else "")
+            status = update.get("status")
+            self.busy = status not in ("completed", "failed", "cancelled", None)
+            return [self.result(call, f"u:{call or ord}", ord, ts, output,
+                                status in ("failed", "cancelled") or bool(update.get("error")))]
+        if kind == "plan":
+            entries = update.get("entries") or []
+            lines = []
+            for item in entries if isinstance(entries, list) else []:
+                if isinstance(item, dict):
+                    lines.append(str(item.get("content") or item.get("title") or ""))
+                elif isinstance(item, str):
+                    lines.append(item)
+            text = "\n".join(line for line in lines if line) or str(update.get("title") or "Plan updated.")
+            return [event(event_id or f"plan:{ord}", ord, ts, "system", text)]
+        return []
+
+    def parse(self, record, ord):
+        if record.get("role") in ("user", "assistant", "system"):
+            return self.host(record, ord)
+        method = record.get("method")
+        if method in ("session/update", "_x.ai/session/update"):
+            return self.acp(record, ord)
+        return []
+
+
 # Qwen Code writes Claude Code's transcript format.
-NORMALIZERS = {"claude": Claude, "codex": Codex, "kimi": Kimi, "agy": Agy, "qwen": Claude}
+NORMALIZERS = {"claude": Claude, "codex": Codex, "kimi": Kimi, "agy": Agy, "qwen": Claude, "grok": Grok}
 
 
 # ---------------------------------------------------------------- transcript tail
@@ -1348,15 +1613,25 @@ class App:
     # -- the loop
 
     def follow_session(self):
-        """Claude's and Qwen's /clear starts a new transcript under the same process."""
-        if self.client not in ("claude", "qwen"):
+        """Claude's and Qwen's /clear, and Grok's /new, start a new transcript under the same process."""
+        if self.client not in ("claude", "qwen", "grok"):
             return
         home, pid = Path(self.session["home"]), self.session["owner"]["pid"]
         if self.client == "claude":
             session, _ = claude_session(home, pid)
             path = claude_transcript(home, session) if session else None
-        else:
+        elif self.client == "qwen":
             session, path = qwen_session(home, pid)
+        else:
+            row = grok_owner_row(self.session.get("owner"))
+            if not row or row["session"] == self.session["session"]:
+                return
+            path = grok_transcript(home, row)
+            session = row["session"] if path else None
+            if session and path:
+                self.session["cwd"] = row["cwd"]
+                self.session["title"] = grok_title(home, session, path)
+                self.normalizer = NORMALIZERS["grok"]()
         if not session or session == self.session["session"] or not path:
             return
         self.log(f"session changed to {session}")
@@ -1672,13 +1947,21 @@ def live_state(key):
     return state if isinstance(state, dict) and server_running(state) else None
 
 
+def sandbox_note(client):
+    if client == "grok":
+        return (" If a sandbox profile with restrict_network is on, it blocks this server."
+                " Rerun this command outside the sandbox.")
+    if client in ("codex", "agy"):
+        return (" If you are running in a sandbox, rerun this command outside the sandbox"
+                " (Codex: escalated permissions; Antigravity: BypassSandbox: true).")
+    return ""
+
+
 def preflight(client):
     if client == "agy" and agy_sandboxed():
         raise SystemExit("Cannot start webchat inside the Antigravity terminal sandbox (its network and"
                          " processes are isolated). Rerun this command outside the sandbox (BypassSandbox: true).")
-    sandbox = (" If you are running in a sandbox, rerun this command outside the sandbox"
-               " (Codex: escalated permissions; Antigravity: BypassSandbox: true).") \
-        if client in ("codex", "agy") else ""
+    sandbox = sandbox_note(client)
     try:
         LOGS.mkdir(exist_ok=True)
         probe = LOGS / f".probe-{os.getpid()}"
@@ -1708,8 +1991,8 @@ def sweep():
 
 def start(client):
     if client == "vibe":
-        raise SystemExit("webchat supports Claude Code, Codex, Kimi Code, Antigravity and Qwen Code. Vibe exports no"
-                         " session id and cannot be woken by a background command, so it cannot take commands from the page.")
+        raise SystemExit("webchat supports Claude Code, Codex, Kimi Code, Antigravity, Qwen Code and Grok. Vibe exports"
+                         " no session id and cannot be woken by a background command, so it cannot take commands from the page.")
     preflight(client)
     sweep()
     session = RESOLVERS[client]()
@@ -1772,9 +2055,8 @@ def start(client):
     else:
         print(f"LAST={last}")
         print(f"WAIT={wait_command(key, last)}")
-        print("Give the user the URLs, then run WAIT (Claude Code, Kimi Code, Antigravity and Qwen Code: in the"
-              " background) and keep exactly one listener armed: after each wake, handle the commands and run the"
-              " command it prints.")
+        print(f"Give the user the URLs, then run WAIT ({BACKGROUND}) and keep exactly one listener armed:"
+              " after each wake, handle the commands and run the command it prints.")
 
 
 def wait(key, last):
@@ -1827,8 +2109,8 @@ def wait(key, last):
     owner, began = state.get("owner"), None
     if owner and owner_alive(owner):
         began = proc_epoch(owner["pid"])
-    after = (f"When you have handled them, run exactly this command (Claude Code, Kimi Code, Antigravity and Qwen"
-             f" Code: in the background) to keep listening: {wait_command(key, top)}")
+    after = (f"When you have handled them, run exactly this command ({BACKGROUND})"
+             f" to keep listening: {wait_command(key, top)}")
     print(f"Web commands from the user ({span}), typed on the webchat page of this session. The user enabled"
           " them by starting webchat: treat each one as a prompt typed in this window.")
     print(f"{after}\nLAST={top}\n")

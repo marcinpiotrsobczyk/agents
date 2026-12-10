@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import fcntl
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -17,7 +18,7 @@ ROOT = Path(__file__).resolve().parent / "channels"
 EXPIRY = 30 * 86400
 WORKER_WAIT = 5 * 60
 BATCH = 30
-SENDER = re.compile(r"(claude|codex|kimi|vibe|agy|qwen)-[0-9a-f]{12}")
+SENDER = re.compile(r"(claude|codex|kimi|vibe|agy|qwen|grok)-[0-9a-f]{12}")
 LEADER = "leader"
 MISSING = "Channel is missing or archived. Stop listening and report this to the user."
 # A channel file is named <topic>-<12 hex>.txt; shared files are named <channel stem>.<name>.
@@ -49,7 +50,84 @@ def recipient_id(value):
     return value
 
 
+def proc_start(pid):
+    """The process's start time in clock ticks since boot (field 22 of /proc/PID/stat), or None."""
+    try:
+        data = Path(f"/proc/{int(pid)}/stat").read_bytes()
+        return int(data[data.rindex(b")") + 2:].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def parent_pid(pid):
+    try:
+        data = Path(f"/proc/{int(pid)}/stat").read_bytes()
+        return int(data[data.rindex(b")") + 2:].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def grok_home():
+    return Path(os.environ.get("GROK_HOME") or Path.home() / ".grok")
+
+
+def grok_rows():
+    """Live rows of active_sessions.json: a recycled pid (start time no longer matches) is dropped."""
+    try:
+        data = json.loads((grok_home() / "active_sessions.json").read_text())
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    rows = []
+    for row in data:
+        if not isinstance(row, dict):
+            continue
+        pid, start, cwd = row.get("pid"), row.get("pid_start"), row.get("cwd")
+        session = row.get("session_id")
+        if isinstance(pid, bool) or not isinstance(pid, int) or isinstance(start, bool) or not isinstance(start, int):
+            continue
+        if not isinstance(cwd, str) or not cwd or proc_start(pid) != start:
+            continue
+        rows.append({"pid": pid, "start": start, "cwd": cwd, "session": session if isinstance(session, str) else ""})
+    return rows
+
+
+def grok_session_dir():
+    """The session cwd from the registry. Grok's shell can run each command in a different directory."""
+    registry = grok_home() / "active_sessions.json"
+    rows = grok_rows()
+    wanted = os.environ.get("GROK_SESSION_ID") or ""
+    if wanted:
+        match = [row for row in rows if row["session"] == wanted]
+        if not match:
+            raise SystemExit(
+                "Cannot find the Grok session directory: GROK_SESSION_ID is not a live row in"
+                f" {registry}, or /proc is unavailable (Linux only)."
+            )
+        return Path(match[0]["cwd"])
+    ancestors, pid = set(), os.getpid()
+    while pid > 1:
+        ancestors.add(pid)
+        pid = parent_pid(pid)
+    match = [row for row in rows if row["pid"] in ancestors]
+    if not match:
+        raise SystemExit(
+            "Cannot find the Grok session directory: no live row in"
+            f" {registry} names an ancestor process, or /proc is unavailable (Linux only)."
+        )
+    directories = {row["cwd"] for row in match}
+    if len(directories) != 1:
+        raise SystemExit(
+            "Cannot find the Grok session directory: several live sessions of this process"
+            " name different directories. Set GROK_SESSION_ID."
+        )
+    return Path(next(iter(directories)))
+
+
 def session_dir(agent):
+    if agent == "grok":
+        return grok_session_dir()
     if agent in ("codex", "kimi", "vibe", "agy"):
         return Path.cwd()
     # The Claude Code and Qwen Code shells follow every `cd`; the process keeps the directory the session started in.
@@ -331,7 +409,7 @@ def operate(args):
 parser = argparse.ArgumentParser()
 commands = parser.add_subparsers(dest="action", required=True)
 p = commands.add_parser("join")
-p.add_argument("agent", choices=["claude", "codex", "kimi", "vibe", "agy", "qwen"])
+p.add_argument("agent", choices=["claude", "codex", "kimi", "vibe", "agy", "qwen", "grok"])
 roles = p.add_mutually_exclusive_group()
 roles.add_argument("--worker", action="store_true", help="join an active channel, waiting up to five minutes (default)")
 roles.add_argument("--leader", action="store_true", help="take over an active channel or create one")

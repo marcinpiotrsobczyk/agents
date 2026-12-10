@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Link the channel and webchat skills into Claude Code, Codex, Kimi Code, Vibe, Antigravity and Qwen Code configuration directories."""
+"""Link the channel and webchat skills into Claude Code, Codex, Kimi Code, Vibe, Antigravity, Qwen Code and Grok configuration directories."""
 import argparse
 import os
 from pathlib import Path
@@ -25,10 +25,11 @@ def env_root(name):
 
 
 def roots(args):
-    if args.claude or args.codex or args.kimi or args.vibe or args.agy or args.qwen:
+    if args.claude or args.codex or args.kimi or args.vibe or args.agy or args.qwen or args.grok:
         return ([("claude", root) for root in args.claude] + [("codex", root) for root in args.codex]
                 + [("kimi", root) for root in args.kimi] + [("vibe", root) for root in args.vibe]
-                + [("agy", root) for root in args.agy] + [("qwen", root) for root in args.qwen])
+                + [("agy", root) for root in args.agy] + [("qwen", root) for root in args.qwen]
+                + [("grok", root) for root in args.grok])
     home = real_home()
     found = [("claude", root) for root in [env_root("CLAUDE_CONFIG_DIR")] if root]
     default_claude = home / ".claude"
@@ -50,6 +51,9 @@ def roots(args):
     qwen = env_root("QWEN_CONFIG_DIR")
     if qwen or (home / ".qwen").is_dir():
         found.append(("qwen", qwen or home / ".qwen"))
+    grok = env_root("GROK_HOME")
+    if grok or (home / ".grok").is_dir():
+        found.append(("grok", grok or home / ".grok"))
     found += [("extra", Path(value)) for value in os.environ.get(EXTRA_ROOTS, "").split(os.pathsep) if value]
     return found
 
@@ -90,9 +94,9 @@ def preflight(targets):
 def main():
     parser = argparse.ArgumentParser(
         description="Install the channel and webchat skills at ROOT/skills/channel and ROOT/skills/webchat.\n"
-                    "Pass --claude, --codex, --kimi, --vibe, --agy or --qwen to install only in the directories you list.\n"
+                    "Pass --claude, --codex, --kimi, --vibe, --agy, --qwen or --grok to install only in the directories you list.\n"
                     "With none of these options, the installer uses the default profiles and any extra\n"
-                    "Claude Code, Codex, Kimi Code, Vibe, Antigravity or Qwen Code directories"
+                    "Claude Code, Codex, Kimi Code, Vibe, Antigravity, Qwen Code or Grok directories"
                     f" in {EXTRA_ROOTS} (separated by {os.pathsep!r}).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=("Examples\n"
@@ -111,14 +115,17 @@ def main():
                         help="an Antigravity configuration directory; repeatable")
     parser.add_argument("--qwen", metavar="ROOT", action="append", default=[],
                         help="a Qwen Code configuration directory; repeatable")
+    parser.add_argument("--grok", metavar="ROOT", action="append", default=[],
+                        help="a Grok home directory; repeatable")
     args = parser.parse_args()
     for _, source in SKILLS:
         if not (source / "SKILL.md").is_file():
             sys.exit(f"Missing {source / 'SKILL.md'}; run install.py from the channel repository.")
     targets = roots(args)
     if not targets:
-        sys.exit("Found no Claude Code, Codex, Kimi Code, Vibe, Antigravity or Qwen Code configuration directory;"
-                 " name one with --claude ROOT, --codex ROOT, --kimi ROOT, --vibe ROOT, --agy ROOT or --qwen ROOT.")
+        sys.exit("Found no Claude Code, Codex, Kimi Code, Vibe, Antigravity, Qwen Code or Grok configuration directory;"
+                 " name one with --claude ROOT, --codex ROOT, --kimi ROOT, --vibe ROOT, --agy ROOT, --qwen ROOT"
+                 " or --grok ROOT.")
     create, present, conflicts = preflight(targets)
     for client, link in present:
         print(f"already linked ({client}): {link}")
