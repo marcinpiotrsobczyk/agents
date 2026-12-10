@@ -397,6 +397,24 @@ finally:
             finally:
                 claude.terminate()
 
+    @unittest.skipUnless(Path("/proc/self/cwd").exists(), "Qwen session lookup requires Linux")
+    def test_qwen_joins_channel_of_another_session_directory(self):
+        elsewhere = self.directory / "qwen-elsewhere"
+        elsewhere.mkdir()
+        # A live process whose startup directory is not the channel's.
+        with subprocess.Popen([sys.executable, "-c", "input()"], cwd=elsewhere,
+                              stdin=subprocess.PIPE) as qwen:
+            try:
+                self.env["QWEN_PID"] = str(qwen.pid)
+                joined = self.join("qwen", "--channel", self.channel)
+                self.assertTrue(joined["SENDER"].startswith("qwen-"))
+                self.assertEqual(joined["DIR"], str(self.directory))
+                self.cli("send", self.channel, joined["SENDER"], "*", "hello")
+                read = self.cli("read", self.channel, joined["SENDER"], int(joined["LAST"])).stdout
+                self.assertIn(f"\t{joined['SENDER']}\t*\thello\n", read)
+            finally:
+                qwen.terminate()
+
     @unittest.skipUnless(Path("/proc/self/cwd").exists(), "Claude session lookup requires Linux")
     def test_switch_client_uses_saved_cursor(self):
         saved_last = len(self.records()) + 1

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Show the chat of the agent session that runs this script as a web page, and pass commands typed there back to it.
 
-  start {claude,codex,kimi,agy}  start or reuse this session's server, print its URLs and how commands reach the agent
+  start {claude,codex,kimi,agy,qwen}  start or reuse this session's server, print its URLs and how commands reach the agent
   wait KEY LAST              wait for commands numbered above LAST, print them and exit
   stop KEY                   stop the server
   serve KEY NONCE            the server itself; start runs it
@@ -34,8 +34,8 @@ from urllib.parse import parse_qs, urlsplit
 HERE = Path(__file__).resolve().parent
 LOGS = HERE.parent / "logs"
 SCRIPT = HERE / "webchat.py"
-CLIENTS = ("claude", "codex", "kimi", "agy")
-REARM = {"claude": "/webchat", "codex": "$webchat", "kimi": "/skill:webchat", "agy": "/webchat"}
+CLIENTS = ("claude", "codex", "kimi", "agy", "qwen")
+REARM = {"claude": "/webchat", "codex": "$webchat", "kimi": "/skill:webchat", "agy": "/webchat", "qwen": "/webchat"}
 PORT_BASE = int(os.environ.get("WEBCHAT_PORT_BASE") or 8123)
 PORT_TRIES = 100
 WINDOW = 32 << 20          # bytes of transcript read at once
@@ -49,7 +49,7 @@ WAIT_BYTES = 64 << 10      # and at most this much of their text, beyond the fir
 IDLE = 24 * 3600           # an ownerless (Codex) server exits after this long without activity
 START_WAIT = 8
 UNDELIVERED = 30
-KEY = re.compile(r"(claude|codex|kimi|agy)-[A-Za-z0-9_.-]{1,120}")
+KEY = re.compile(r"(claude|codex|kimi|agy|qwen)-[A-Za-z0-9_.-]{1,120}")
 SAFE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 WEB = re.compile(r"\[web #(\d+)\] ?")
@@ -449,7 +449,61 @@ def resolve_agy():
             "owner": agy_owner(), "home": str(home), "cwd": os.getcwd(), "title": agy_title(session)}
 
 
-RESOLVERS = {"claude": resolve_claude, "codex": resolve_codex, "kimi": resolve_kimi, "agy": resolve_agy}
+def qwen_home():
+    return Path(os.environ.get("QWEN_CONFIG_DIR") or Path.home() / ".qwen")
+
+
+def qwen_session(home, pid):
+    """Qwen keeps a log segment of each live session open; its path names the session id.
+
+    The id without a transcript under projects/ belongs to an internal runtime, not a chat session.
+    """
+    found = []
+    try:
+        for entry in Path(f"/proc/{pid}/fd").iterdir():
+            try:
+                target = os.readlink(entry)
+            except OSError:
+                continue
+            match = re.search(r"/logs/sessions/[^/]+/([0-9a-f-]+)/segments/", target)
+            if match and SAFE.fullmatch(match[1]) and target.endswith(f"-p{pid}.jsonl"):
+                found.append(match[1])
+    except OSError:
+        pass
+    candidates = [(session, transcript) for session in dict.fromkeys(found)
+                  if (transcript := claude_transcript(home, session))]
+    if not candidates:
+        return None, None
+    # After /clear the process may hold segments of both sessions; the live transcript is the newest.
+    return max(candidates, key=lambda pair: Path(pair[1]).stat().st_mtime)
+
+
+def resolve_qwen():
+    try:
+        pid = int(os.environ["QWEN_PID"])
+    except (KeyError, ValueError):
+        raise SystemExit("QWEN_PID is unset: run this from a Qwen Code tool call.") from None
+    start = proc_start(pid)
+    if start is None:
+        raise SystemExit(f"Cannot read /proc/{pid}/stat: the Qwen Code process is gone, or this is not Linux.")
+    home = qwen_home()
+    session = os.environ.get("QWEN_SESSION_ID") or ""
+    transcript = claude_transcript(home, session) if SAFE.fullmatch(session) else None
+    if not transcript:
+        session, transcript = qwen_session(home, pid)
+    if not transcript:
+        raise SystemExit(f"Cannot find this Qwen Code session's transcript under {home}/projects: neither"
+                         " QWEN_SESSION_ID nor an open log segment names a session with one.")
+    try:
+        cwd = os.readlink(f"/proc/{pid}/cwd")
+    except OSError:
+        cwd = os.getcwd()
+    return {"client": "qwen", "key": f"qwen-{pid}-{start}", "transcript": transcript, "session": session,
+            "owner": {"pid": pid, "start": start}, "home": str(home), "cwd": cwd, "title": ""}
+
+
+RESOLVERS = {"claude": resolve_claude, "codex": resolve_codex, "kimi": resolve_kimi, "agy": resolve_agy,
+             "qwen": resolve_qwen}
 
 
 # ---------------------------------------------------------------- normalizers
@@ -939,7 +993,8 @@ class Agy(Normalizer):
         return []
 
 
-NORMALIZERS = {"claude": Claude, "codex": Codex, "kimi": Kimi, "agy": Agy}
+# Qwen Code writes Claude Code's transcript format.
+NORMALIZERS = {"claude": Claude, "codex": Codex, "kimi": Kimi, "agy": Agy, "qwen": Claude}
 
 
 # ---------------------------------------------------------------- transcript tail
@@ -1293,14 +1348,16 @@ class App:
     # -- the loop
 
     def follow_session(self):
-        """Claude's /clear starts a new transcript under the same process."""
-        if self.client != "claude":
+        """Claude's and Qwen's /clear starts a new transcript under the same process."""
+        if self.client not in ("claude", "qwen"):
             return
-        session, _ = claude_session(Path(self.session["home"]), self.session["owner"]["pid"])
-        if not session or session == self.session["session"]:
-            return
-        path = claude_transcript(Path(self.session["home"]), session)
-        if not path:
+        home, pid = Path(self.session["home"]), self.session["owner"]["pid"]
+        if self.client == "claude":
+            session, _ = claude_session(home, pid)
+            path = claude_transcript(home, session) if session else None
+        else:
+            session, path = qwen_session(home, pid)
+        if not session or session == self.session["session"] or not path:
             return
         self.log(f"session changed to {session}")
         self.session["session"] = session
@@ -1311,7 +1368,7 @@ class App:
             self.cleared = True
             self.put(event(f"clear:{session}", self.gen * 10 ** 13, now_ms(), "system",
                            "Context cleared or session switched: the agent no longer listens to this page."
-                           f" Type {REARM['claude']} in its terminal to reconnect."))
+                           f" Type {REARM[self.client]} in its terminal to reconnect."))
             self.cond.notify_all()
 
     def update_status(self):
@@ -1651,8 +1708,8 @@ def sweep():
 
 def start(client):
     if client == "vibe":
-        raise SystemExit("webchat supports Claude Code, Codex, Kimi Code and Antigravity. Vibe exports no session"
-                         " id and cannot be woken by a background command, so it cannot take commands from the page.")
+        raise SystemExit("webchat supports Claude Code, Codex, Kimi Code, Antigravity and Qwen Code. Vibe exports no"
+                         " session id and cannot be woken by a background command, so it cannot take commands from the page.")
     preflight(client)
     sweep()
     session = RESOLVERS[client]()
@@ -1715,9 +1772,9 @@ def start(client):
     else:
         print(f"LAST={last}")
         print(f"WAIT={wait_command(key, last)}")
-        print("Give the user the URLs, then run WAIT (Claude Code, Kimi Code and Antigravity: in the background)"
-              " and keep exactly one listener armed: after each wake, handle the commands and run the command it"
-              " prints.")
+        print("Give the user the URLs, then run WAIT (Claude Code, Kimi Code, Antigravity and Qwen Code: in the"
+              " background) and keep exactly one listener armed: after each wake, handle the commands and run the"
+              " command it prints.")
 
 
 def wait(key, last):
@@ -1770,8 +1827,8 @@ def wait(key, last):
     owner, began = state.get("owner"), None
     if owner and owner_alive(owner):
         began = proc_epoch(owner["pid"])
-    after = (f"When you have handled them, run exactly this command (Claude Code, Kimi Code and Antigravity: in"
-             f" the background) to keep listening: {wait_command(key, top)}")
+    after = (f"When you have handled them, run exactly this command (Claude Code, Kimi Code, Antigravity and Qwen"
+             f" Code: in the background) to keep listening: {wait_command(key, top)}")
     print(f"Web commands from the user ({span}), typed on the webchat page of this session. The user enabled"
           " them by starting webchat: treat each one as a prompt typed in this window.")
     print(f"{after}\nLAST={top}\n")

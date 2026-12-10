@@ -85,11 +85,13 @@ class Sandbox(unittest.TestCase):
         self.claude_home = self.base / "claude"
         (self.claude_home / "sessions").mkdir(parents=True)
         (self.claude_home / "projects" / "p").mkdir(parents=True)
+        self.qwen_home = self.base / "qwen"
+        (self.qwen_home / "projects" / "p").mkdir(parents=True)
         self.env = {key: value for key, value in os.environ.items()
-                    if not key.startswith(("CLAUDE", "CODEX", "KIMI", "WEBCHAT", "ANTIGRAVITY"))}
+                    if not key.startswith(("CLAUDE", "CODEX", "KIMI", "WEBCHAT", "ANTIGRAVITY", "QWEN"))}
         self.env.update(HOME=str(self.base / "home"), CLAUDE_CONFIG_DIR=str(self.claude_home),
                         CODEX_HOME=str(self.base / "codex"), KIMI_CODE_HOME=str(self.base / "kimi"),
-                        ANTIGRAVITY_GEMINI_DIR=str(self.base / "gemini"),
+                        ANTIGRAVITY_GEMINI_DIR=str(self.base / "gemini"), QWEN_CONFIG_DIR=str(self.qwen_home),
                         WEBCHAT_ADDRS="127.0.0.1", WEBCHAT_PORT_BASE=str(self.port),
                         PATH=os.pathsep.join([str(self.bin), "/usr/bin", "/bin"]))
         self.addCleanup(self.stop_servers)
@@ -561,7 +563,7 @@ class AgyTests(Sandbox):
         self.call(info, "/api/send", "POST", {"text": "next task"})
         printed = self.run_script("wait", info["KEY"], 0).stdout
         self.assertIn("next task", printed)
-        self.assertIn("Antigravity: in the background", printed)
+        self.assertIn("Antigravity and Qwen Code: in the background", printed)
         self.run_script("stop", info["KEY"])
 
     def test_agy_compact_transcript_fallback_and_owner_exit(self):
@@ -598,6 +600,83 @@ class AgyTests(Sandbox):
         missing = self.run_script("start", "agy", check=False)
         self.assertNotEqual(missing.returncode, 0)
         self.assertIn("ANTIGRAVITY_CONVERSATION_ID", missing.stderr)
+
+
+class QwenTests(Sandbox):
+    def qwen_transcript(self, session, records):
+        path = self.qwen_home / "projects" / "p" / f"{session}.jsonl"
+        path.write_text("".join(json.dumps(item) + "\n" for item in records))
+        return path
+
+    def qwen_owner(self, *sessions):
+        """A live process holding open a log segment per session, like the Qwen CLI does."""
+        folders = []
+        for session in sessions:
+            segments = self.qwen_home / "logs" / "sessions" / "p" / session / "segments"
+            segments.mkdir(parents=True)
+            folders.append(str(segments))
+        code = ("import os, time\n"
+                "held = []\n"
+                f"for folder in {folders!r}:\n"
+                "    held.append(open(folder + '/seg-p%d.jsonl' % os.getpid(), 'a'))\n"
+                "time.sleep(600)\n")
+        owner = subprocess.Popen([sys.executable, "-c", code], cwd=self.base)
+        self.addCleanup(lambda: (owner.kill(), owner.wait()))
+        self.env["QWEN_PID"] = str(owner.pid)
+        return owner
+
+    def test_qwen_session_from_open_log_segment(self):
+        owner = self.qwen_owner(SESSION)
+        self.qwen_transcript(SESSION, CLAUDE_TRANSCRIPT)
+        info = self.start("qwen")
+        self.assertTrue(info["KEY"].startswith(f"qwen-{owner.pid}-"))
+        self.assertEqual(info["DELIVERY"], "wait")
+        data = self.events(info)
+        kinds = [(event["kind"], event.get("text") or event.get("input")) for event in data["events"]]
+        self.assertEqual(kinds, [("user", "hello"), ("tool", "ls"), ("assistant", "Done.")])
+        self.assertEqual(data["status"]["cwd"], str(self.base))
+        self.assertEqual(data["status"]["rearm"], "/webchat")
+        self.call(info, "/api/send", "POST", {"text": "next task"})
+        printed = self.run_script("wait", info["KEY"], 0).stdout
+        self.assertIn("next task", printed)
+        self.assertIn("Qwen Code: in the background", printed)
+        self.run_script("stop", info["KEY"])
+        owner.kill()
+        owner.wait()
+        self.assertTrue(until(lambda: not (self.logs / info["KEY"] / "state.json").exists(), 10))
+
+    def test_qwen_session_id_from_environment(self):
+        owner = self.owner()
+        self.env.update(QWEN_PID=str(owner.pid), QWEN_SESSION_ID=SESSION)
+        self.qwen_transcript(SESSION, [record("user", "u1", "hi qwen")])
+        info = self.start("qwen")
+        self.assertTrue(info["KEY"].startswith(f"qwen-{owner.pid}-"))
+        self.assertEqual([event["text"] for event in self.events(info)["events"]], ["hi qwen"])
+        self.run_script("stop", info["KEY"])
+
+    def test_qwen_clear_moves_to_the_new_transcript(self):
+        other = "99999999-2222-3333-4444-555555555555"
+        self.qwen_owner(SESSION, other)
+        self.qwen_transcript(SESSION, CLAUDE_TRANSCRIPT)
+        info = self.start("qwen")
+        self.assertIn("hello", json.dumps(self.events(info)))
+        # /clear: the same process holds a segment of the new session, whose transcript appears now.
+        self.qwen_transcript(other, [record("user", "n1", "after clear")])
+        data = until(lambda: (lambda d: d if "after clear" in json.dumps(d) else None)(self.events(info)))
+        self.assertTrue(data)
+        self.assertTrue(data["status"]["cleared"])
+        self.assertTrue(any("Context cleared" in event.get("text", "") for event in data["events"]))
+        self.assertEqual(self.start("qwen")["SERVER"], "reused")
+        self.run_script("stop", info["KEY"])
+
+    def test_qwen_missing_pid_and_transcript(self):
+        missing = self.run_script("start", "qwen", check=False)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("QWEN_PID", missing.stderr)
+        self.qwen_owner(SESSION)     # a live process, but no transcript under projects/
+        refused = self.run_script("start", "qwen", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("transcript", refused.stderr)
 
 
 class UnitTests(unittest.TestCase):
