@@ -221,14 +221,13 @@ function before(a, b) {
 function main() {
   const doc = document;
   const $ = (id) => doc.getElementById(id);
-  const token = new URLSearchParams(location.hash.slice(1)).get("t") || "";
   const log = $("log"), list = $("events"), older = $("older"), banners = $("banners"), working = $("working");
   const input = $("input"), form = $("composer"), sendButton = $("send"), dot = $("state"), title = $("title");
   const themeButton = $("theme");
   const items = [];                 // {ev, node}, in display order
   const byKey = new Map();
   let cursor = 0, version = -1, status = {}, skew = 0, minOrd = Infinity, server = "";
-  let initialized = false, reachable = true, unauthorized = false, sendError = "";
+  let initialized = false, reachable = true, sendError = "";
 
   // Theme: auto follows the system; the button cycles auto → dark → light.
   const themes = { auto: "◐ auto", dark: "☾ dark", light: "☀ light" };
@@ -248,15 +247,7 @@ function main() {
   applyTheme();
 
   async function api(path, options = {}) {
-    const response = await fetch(path, {
-      ...options, cache: "no-store",
-      headers: { "X-Webchat-Token": token, ...(options.headers || {}) },
-    });
-    if (response.status === 401) {
-      unauthorized = true;
-      showBanners();
-      throw new Error("unauthorized");
-    }
+    const response = await fetch(path, { ...options, cache: "no-store" });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     if (data.now) skew = data.now - Date.now();
@@ -325,10 +316,7 @@ function main() {
   function showBanners() {
     const shown = [];
     const rearm = status.rearm || "/webchat";
-    if (unauthorized) {
-      shown.push(banner("This page needs its access token: open the whole URL that webchat start printed" +
-        " (it ends with #t=…).", "", true));
-    } else if (!reachable) {
+    if (!reachable) {
       shown.push(banner("Cannot reach the webchat server: it stopped, or the network is down. Retrying…", "", true));
     } else if (status.agent_alive === false) {
       shown.push(banner("The agent session has exited. Commands sent now are only logged.", "", true));
@@ -361,7 +349,7 @@ function main() {
     title.textContent = label;
     doc.title = "webchat · " + label;
     let state = "ok";
-    if (!reachable || unauthorized || status.agent_alive === false) state = "bad";
+    if (!reachable || status.agent_alive === false) state = "bad";
     else if (status.cleared || (status.delivery === "wait" && status.listening === false)) state = "warn";
     dot.className = "state " + state;
     dot.title = state === "ok" ? "connected; the agent takes commands" :
@@ -373,7 +361,7 @@ function main() {
   const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
   async function poll() {
-    while (!unauthorized) {
+    while (true) {
       try {
         const query = initialized ? `after=${cursor}&sv=${version}&wait=1` : "init=1&wait=1";
         const data = await api("/api/events?" + query);
@@ -400,7 +388,6 @@ function main() {
         status = data.status || status;
         showStatus();
       } catch (error) {
-        if (unauthorized) break;
         reachable = false;
         showStatus();
         await sleep(3000);
@@ -462,7 +449,6 @@ function main() {
   }
   form.addEventListener("submit", submit);
 
-  if (!token) unauthorized = true;
   showStatus();
   setInterval(showBanners, 5000);
   poll();

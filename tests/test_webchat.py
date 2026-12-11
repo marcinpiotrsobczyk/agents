@@ -143,15 +143,12 @@ class Sandbox(unittest.TestCase):
         values = {name: items[0] if len(items) == 1 else items for name, items in values.items()}
         if "URL" in values:
             values["PORT"] = int(values["URL"].split(":")[2].split("/")[0])
-            values["TOKEN"] = values["URL"].split("#t=")[1]
         values["result"] = result
         return values
 
-    def call(self, info, path, method="GET", body=None, token=None, host=None):
+    def call(self, info, path, method="GET", body=None, host=None):
         connection = http.client.HTTPConnection("127.0.0.1", info["PORT"], timeout=30)
         headers = {"Host": host or f"127.0.0.1:{info['PORT']}"}
-        if token is not False:
-            headers["X-Webchat-Token"] = token or info["TOKEN"]
         if body is not None:
             body = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
@@ -179,21 +176,20 @@ class Sandbox(unittest.TestCase):
 
 
 class ServerTests(Sandbox):
-    def test_page_and_api_need_the_token_and_a_known_host(self):
+    def test_page_and_api_need_a_known_host(self):
         self.claude_session()
         info = self.start()
         self.assertEqual(info["DELIVERY"], "wait")
         self.assertEqual(info["PORT"], self.port)
-        status, page, headers = self.call(info, "/", token=False)
+        self.assertNotIn("#", info["URL"])
+        status, page, headers = self.call(info, "/")
         self.assertEqual(status, 200)
         self.assertIn("script-src 'self'", headers["Content-Security-Policy"])
         self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
         self.assertIn(b"page.js", page)
-        self.assertEqual(self.call(info, "/api/events?init=1", token=False)[0], 401)
-        self.assertEqual(self.call(info, "/api/events?init=1", token="wrong")[0], 401)
-        self.assertEqual(self.call(info, "/api/send", "POST", {"text": "x"}, token=False)[0], 401)
+        self.assertEqual(self.call(info, "/api/events?init=1")[0], 200)
         self.assertEqual(self.call(info, "/api/events?init=1", host="evil.example:80")[0], 421)
-        self.assertEqual(self.call(info, "/", token=False, host="evil.example")[0], 421)
+        self.assertEqual(self.call(info, "/", host="evil.example")[0], 421)
         self.assertEqual(self.call(info, "/api/events?init=1", host=f"localhost:{info['PORT']}")[0], 200)
         data = self.events(info)
         kinds = [(event["kind"], event.get("text") or event.get("input")) for event in data["events"]]
@@ -287,7 +283,7 @@ class ServerTests(Sandbox):
         first = self.start()
         again = self.start()
         self.assertEqual(again["SERVER"], "reused")
-        self.assertEqual((again["PORT"], again["TOKEN"]), (first["PORT"], first["TOKEN"]))
+        self.assertEqual(again["PORT"], first["PORT"])
         key = first["KEY"]
         state = self.state(key)
         os.kill(state["pid"], signal.SIGKILL)
@@ -297,11 +293,11 @@ class ServerTests(Sandbox):
         (self.logs / key / "state.json").write_text(json.dumps({**state, "pid": os.getpid()}))
         restarted = self.start()
         self.assertEqual(restarted["SERVER"], "started")
-        self.assertEqual((restarted["PORT"], restarted["TOKEN"]), (first["PORT"], first["TOKEN"]))
+        self.assertEqual(restarted["PORT"], first["PORT"])
         self.assertNotEqual(self.state(key)["nonce"], state["nonce"])
-        # Stop and start again: open pages keep working with the same token.
+        # Stop and start again: an open page keeps the same port.
         self.run_script("stop", key)
-        self.assertEqual(self.start()["TOKEN"], first["TOKEN"])
+        self.assertEqual(self.start()["PORT"], first["PORT"])
 
     def test_a_page_from_before_a_restart_starts_over(self):
         self.claude_session()
@@ -312,7 +308,7 @@ class ServerTests(Sandbox):
         old = self.events(info)
         self.run_script("stop", info["KEY"])
         again = self.start()
-        self.assertEqual(again["TOKEN"], info["TOKEN"])
+        self.assertEqual(again["PORT"], info["PORT"])
         status, data, _ = self.call(again, f"/api/events?after={old['cursor'] + 50}")
         self.assertTrue(data["init"])
         status, data, _ = self.call(again, "/api/events?after=1")
@@ -351,12 +347,6 @@ class ServerTests(Sandbox):
         self.assertEqual(self.call(info, "/api/send", "POST", {"text": "after the tear"})[1], {"n": 4})
         self.assertIn("after the tear", self.run_script("wait", info["KEY"], 3).stdout)
         self.assertIn("LAST=4", self.run_script("wait", info["KEY"], 3).stdout)
-
-    def test_revoke_makes_a_new_token(self):
-        self.claude_session()
-        info = self.start()
-        self.assertIn("revoked", self.run_script("stop", info["KEY"], "--revoke").stdout)
-        self.assertNotEqual(self.start()["TOKEN"], info["TOKEN"])
 
     def test_server_exits_when_the_agent_exits(self):
         owner = self.claude_session()

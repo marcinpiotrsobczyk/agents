@@ -11,7 +11,6 @@ from bisect import bisect_left, bisect_right, insort
 from datetime import datetime, timezone
 import errno
 import fcntl
-import hmac
 import http.client
 import http.server
 import json
@@ -1743,7 +1742,6 @@ class Server(http.server.ThreadingHTTPServer):
     request_queue_size = 64
     app = None
     hosts = frozenset()
-    token = ""
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -1778,13 +1776,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return False
         return True
 
-    def authorized(self):
-        given = self.headers.get("X-Webchat-Token") or ""
-        if not hmac.compare_digest(given.encode(), self.server.token.encode()):
-            self.reply(401, {"error": "missing or wrong token"})
-            return False
-        return True
-
     def do_GET(self):
         try:
             if not self.allowed():
@@ -1795,8 +1786,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(200, (HERE / name).read_bytes(), kind, [("Content-Security-Policy", CSP)])
             if not url.path.startswith("/api/"):
                 return self.reply(404, {"error": "not found"})
-            if not self.authorized():
-                return
             query = {key: values[-1] for key, values in parse_qs(url.query).items()}
             app = self.server.app
             if url.path == "/api/events":
@@ -1818,7 +1807,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # An error reply leaves the body unread; with keep-alive it would be parsed as the next request.
         keep, self.close_connection = not self.close_connection, True
         try:
-            if not self.allowed() or not self.authorized():
+            if not self.allowed():
                 return
             if urlsplit(self.path).path != "/api/send":
                 return self.reply(404, {"error": "not found"})
@@ -1905,12 +1894,12 @@ def serve(key, nonce):
         reason = f"cannot bind {', '.join(dropped)}"
     remote = [address for address in addresses[1:]]
     state = {"key": key, "nonce": nonce, "pid": os.getpid(), "port": port, "addresses": addresses,
-             "remote": remote, "dns": name if remote else None, "tailscale": reason, "token": spawn["token"],
+             "remote": remote, "dns": name if remote else None, "tailscale": reason,
              "client": spawn["session"]["client"], "delivery": spawn["delivery"],
              "transcript": spawn["session"]["transcript"], "owner": spawn["session"]["owner"],
              "started": stamp()}
     write_private(folder / "state.json", state)
-    write_private(folder / "last.json", {"token": spawn["token"], "port": port})
+    write_private(folder / "last.json", {"port": port})
     print(f"{stamp()} listening on {', '.join(f'{address}:{port}' for address in addresses)}"
           + (f"; {reason}" if reason else ""), flush=True)
     app = App(spawn, folder, state)
@@ -1918,7 +1907,7 @@ def serve(key, nonce):
     hosts = {"127.0.0.1", "localhost", *addresses} | ({name.lower(), name.lower().split(".")[0]} if name and remote
                                                        else set())
     for server in servers:
-        server.app, server.hosts, server.token = app, frozenset(hosts), spawn["token"]
+        server.app, server.hosts = app, frozenset(hosts)
         threading.Thread(target=server.serve_forever, daemon=True).start()
     if app.delivery == "native":
         threading.Thread(target=app.deliver_forever, daemon=True).start()
@@ -2004,12 +1993,12 @@ def start(client):
         state = live_state(key)
         reused = state is not None
         if not reused:
-            # The same key keeps its token and, when free, its port, so open pages keep working.
+            # The same key keeps its port when it is free, so an open page keeps working.
             previous = read_json(folder / "last.json") or {}
             (folder / "state.json").unlink(missing_ok=True)
             sender = codex_queue() if client == "codex" else None
-            spawn = {"session": session, "token": previous.get("token") or secrets.token_urlsafe(24),
-                     "port": previous.get("port"), "delivery": "native" if sender else "wait", "codex": sender}
+            spawn = {"session": session, "port": previous.get("port"),
+                     "delivery": "native" if sender else "wait", "codex": sender}
             nonce = secrets.token_hex(8)
             with open(folder / "server.log", "ab") as log:
                 process = subprocess.Popen([sys.executable, str(SCRIPT), "serve", key, nonce],
@@ -2033,13 +2022,13 @@ def start(client):
         append_line(folder / "delivery.jsonl", {"retry": now_ms()})     # resend commands that failed
     records = read_lines(folder / "delivery.jsonl")
     last = max([record.get("ack", 0) for record in records] + [0])
-    token, port = state["token"], state["port"]
+    port = state["port"]
     print(f"KEY={key}")
-    print(f"URL=http://127.0.0.1:{port}/#t={token}")
+    print(f"URL=http://127.0.0.1:{port}/")
     for address in state.get("remote") or []:
-        print(f"TAILSCALE_URL=http://{address}:{port}/#t={token}")
+        print(f"TAILSCALE_URL=http://{address}:{port}/")
     if state.get("dns"):
-        print(f"TAILSCALE_URL=http://{state['dns']}:{port}/#t={token}")
+        print(f"TAILSCALE_URL=http://{state['dns']}:{port}/")
     if state.get("tailscale"):
         print(f"TAILSCALE=unavailable ({state['tailscale']})")
     print(f"DELIVERY={state['delivery']}")
@@ -2131,18 +2120,15 @@ def wait(key, last):
     append_line(folder / "delivery.jsonl", {"printed": top, "from": last + 1, "ts": now_ms(), "pid": os.getpid()})
 
 
-def stop(key, revoke=False):
+def stop(key):
     if key.startswith("agy-") and agy_sandboxed():
         raise SystemExit("Cannot reach the webchat server from inside the Antigravity terminal sandbox."
                          " Rerun this command outside the sandbox (BypassSandbox: true).")
     folder = LOGS / key
-    if revoke:
-        # Without the remembered token, the next start makes a new one and old URLs stop working.
-        (folder / "last.json").unlink(missing_ok=True)
     state = live_state(key)
     if not state:
         (folder / "state.json").unlink(missing_ok=True)
-        print(f"No webchat server is running for {key}." + (" Its token is revoked." if revoke else ""))
+        print(f"No webchat server is running for {key}.")
         return
     os.kill(state["pid"], signal.SIGTERM)
     deadline = time.time() + 5
@@ -2157,7 +2143,7 @@ def stop(key, revoke=False):
     deadline = time.time() + 3
     while time.time() < deadline and armed(folder):
         time.sleep(0.1)
-    print(f"Stopped the webchat server for {key}." + (" Its token is revoked." if revoke else ""))
+    print(f"Stopped the webchat server for {key}.")
 
 
 def main():
@@ -2170,7 +2156,6 @@ def main():
     command.add_argument("last", metavar="LAST", type=int)
     command = commands.add_parser("stop", help="stop the server")
     command.add_argument("key", metavar="KEY", type=check_key)
-    command.add_argument("--revoke", action="store_true", help="also forget the token, so old URLs stop working")
     command = commands.add_parser("serve", help=argparse.SUPPRESS)
     command.add_argument("key", type=check_key)
     command.add_argument("nonce")
@@ -2180,7 +2165,7 @@ def main():
     elif args.action == "wait":
         wait(args.key, args.last)
     elif args.action == "stop":
-        stop(args.key, args.revoke)
+        stop(args.key)
     else:
         serve(args.key, args.nonce)
 
