@@ -257,6 +257,23 @@ class InstallTests(Sandbox):
         self.assertEqual(os.lstat(link).st_ino, inode)
         self.assertEqual(self.snapshot(), before)
 
+    def test_materialize_installs_from_ephemeral_clone(self):
+        store = self.base / "share" / "agents"
+        grok = self.profile(".grok")
+        result = self.install("--materialize", store, "--grok", grok)
+        self.assertIn(f"materialized: {self.repo} -> {store}", result.stdout)
+        self.skills = {"channel": store / "skill", "webchat": store / "webchat"}
+        self.assertLinked(grok)
+        self.assertTrue((store / "channel.py").is_file())
+        self.assertTrue((store / "channels").is_dir())
+        marker = store / "channels" / "keep-me.txt"
+        marker.write_text("data\n")
+        (self.repo / "skill" / "SKILL.md").write_text(
+            (self.repo / "skill" / "SKILL.md").read_text() + "\n")
+        result = self.install("--materialize", store, "--grok", grok)
+        self.assertIn("already linked (grok)", result.stdout)
+        self.assertEqual(marker.read_text(), "data\n")
+
     def test_same_root_from_multiple_sources_links_each_skill_once(self):
         root = self.profile(".claude", "history.jsonl")
         self.env["CLAUDE_CONFIG_DIR"] = str(root)

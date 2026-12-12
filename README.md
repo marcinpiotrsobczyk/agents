@@ -33,6 +33,12 @@ export CHANNEL_INSTALL_EXTRA_ROOTS="/profiles/claude:/profiles/codex"
 
 Replace the example paths with your profile directories. Add `--dry-run` to either command to preview the links and any conflicts. If `skills/channel` or `skills/webchat` already holds anything other than a link to this repository's skill, the installer writes nothing anywhere, lists the conflict and exits with an error; move the old entry away yourself. Running it again changes nothing. After pulling a version that adds a skill, run it again: it adds only the missing links.
 
+To install from a temporary clone and keep working after you delete it or reboot, pass `--materialize`. It copies `channel.py`, `PROTOCOL.md`, `skill/`, `webchat/` and creates `channels/` under `~/.local/share/agents` (or `$XDG_DATA_HOME/agents`, or the directory in `$CHANNEL_INSTALL_MATERIALIZE`), then links your profiles there. Re-run the same command from a fresher clone to refresh the copied files; an existing `channels/` directory is left as-is. Profile links still go into each client's `skills/` directory as symlinks, not copies.
+
+```sh
+git clone <url> /tmp/agents && python3 /tmp/agents/install.py --materialize --grok
+```
+
 Agents start the skill only when you invoke it:
 
 - Claude Code: `/channel worker`, `/channel leader` or `/channel --new tests`.
