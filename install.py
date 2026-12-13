@@ -55,16 +55,23 @@ def materialize(repo, dest):
         return [name for name in names if name == "__pycache__"]
 
     shutil.copytree(repo / "webchat", webchat_dst, ignore=ignore_cache, dirs_exist_ok=True)
+    channels2_dst = dest / "channels2"
+    (channels2_dst / "data").mkdir(parents=True, exist_ok=True)
+
+    def ignore_channels2(directory, names):
+        return [name for name in names if name in ("__pycache__", "data")]
+
+    shutil.copytree(repo / "channels2", channels2_dst, ignore=ignore_channels2, dirs_exist_ok=True)
     return dest
 
 
 def skill_sources(repo, materialize_arg):
     """(name under ROOT/skills, directory to link) after optional --materialize."""
     if materialize_arg is None:
-        return (("channel", repo / "skill"), ("webchat", repo / "webchat"))
+        return (("channel", repo / "skill"), ("channels2", repo / "channels2"), ("webchat", repo / "webchat"))
     dest = default_materialize_dir() if materialize_arg == "" else Path(materialize_arg)
     materialize(repo, dest)
-    return (("channel", dest / "skill"), ("webchat", dest / "webchat"))
+    return (("channel", dest / "skill"), ("channels2", dest / "channels2"), ("webchat", dest / "webchat"))
 
 
 def env_root(name):

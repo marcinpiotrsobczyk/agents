@@ -28,9 +28,10 @@ class Sandbox(unittest.TestCase):
         for name in ("install.py", "channel.py", "PROTOCOL.md"):
             shutil.copyfile(REPO / name, self.repo / name)
         shutil.copytree(REPO / "skill", self.repo / "skill", symlinks=True)
+        shutil.copytree(REPO / "channels2", self.repo / "channels2")
         shutil.copytree(REPO / "webchat", self.repo / "webchat")
         self.skill = self.repo / "skill"
-        self.skills = {"channel": self.skill, "webchat": self.repo / "webchat"}
+        self.skills = {"channel": self.skill, "channels2": self.repo / "channels2", "webchat": self.repo / "webchat"}
         self.home = self.base / "home"
         self.home.mkdir()
         self.env = {key: value for key, value in os.environ.items()
@@ -100,7 +101,7 @@ class InstallTests(Sandbox):
             self.assertLinked(root)
         for root in (other, deepest, project, project_agy, project_qwen, project_grok, too_deep):
             self.assertFalse(os.path.lexists(root / "skills"))
-        self.assertEqual(len(self.created(result.stdout)), 14)
+        self.assertEqual(len(self.created(result.stdout)), 21)
 
     def test_bare_gemini_directory_without_config_is_ignored(self):
         gemini = self.profile(".gemini")
@@ -109,7 +110,7 @@ class InstallTests(Sandbox):
         self.assertLinked(codex)
         self.assertFalse(os.path.lexists(gemini / "skills"))
         self.assertFalse(os.path.lexists(gemini / "config"))
-        self.assertEqual(len(self.created(result.stdout)), 2)
+        self.assertEqual(len(self.created(result.stdout)), 3)
 
     def test_extra_roots_support_multiple_paths_and_spaces_without_markers(self):
         main = self.profile(".claude", "history.jsonl")
@@ -119,7 +120,7 @@ class InstallTests(Sandbox):
         result = self.install()
         for root in (main, extra, other):
             self.assertLinked(root)
-        self.assertEqual(len(self.created(result.stdout)), 6)
+        self.assertEqual(len(self.created(result.stdout)), 9)
         self.assertFalse(os.path.lexists(self.base / "skills"))
 
     def test_missing_extra_root_prevents_all_writes(self):
@@ -186,7 +187,7 @@ class InstallTests(Sandbox):
                 clean = self.profile(f"clean{option}")
                 result = self.install(option, clean)
                 self.assertLinked(clean)
-                self.assertEqual(len(self.created(result.stdout)), 2)
+                self.assertEqual(len(self.created(result.stdout)), 3)
         for root in (marked, default_codex, default_kimi, default_vibe, default_agy, default_qwen, default_grok,
                      configured, configured_agy, extra):
             self.assertFalse(os.path.lexists(root / "skills"))
@@ -278,7 +279,7 @@ class InstallTests(Sandbox):
         root = self.profile(".claude", "history.jsonl")
         self.env["CLAUDE_CONFIG_DIR"] = str(root)
         self.env["CHANNEL_INSTALL_EXTRA_ROOTS"] = os.pathsep.join((str(root), str(root)))
-        self.assertEqual(len(self.created(self.install().stdout)), 2)
+        self.assertEqual(len(self.created(self.install().stdout)), 3)
         self.assertLinked(root)
 
     def test_dry_run_lists_plan_and_writes_nothing(self):
