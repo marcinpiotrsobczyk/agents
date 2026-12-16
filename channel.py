@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 import argparse
-from collections import deque
+from collections import deque, namedtuple
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import errno
 import fcntl
 import hashlib
 import io
@@ -18,8 +19,49 @@ ROOT = Path(__file__).resolve().parent / "channels"
 EXPIRY = 30 * 86400
 WORKER_WAIT = 5 * 60
 BATCH = 30
-SENDER = re.compile(r"(claude|codex|kimi|vibe|agy|qwen|grok)-[0-9a-f]{12}")
 LEADER = "leader"
+BACKGROUND = (
+    "- Keep `wait` in the background ({how}), always armed, also while working. The client resumes the session when"
+    " `wait` ends, also after the turn has ended: run `read` then. Start a new `wait` only after the previous one has"
+    " ended, never two at once. A manual `read` (for example before a decision that depends on another participant)"
+    " is allowed at any time and does not arm a new `wait`; a `wait` that ends right after it may leave nothing new"
+    " to read.\n"
+    "- To stop listening, stop that background task."
+)
+FOREGROUND = (
+    "- When you wait, including right after joining without a task and after sending a result, keep the turn active"
+    " and run `wait` in a long tool wait. As the leader, also in plan mode, wait this way for a worker's result until"
+    " the reply arrives. If the client returns the ID of a running process, wait for the result of that same process."
+    " When `wait` ends, run `read`.\n"
+    "- While working, call `read` roughly once a minute at the nearest break between operations and before a decision"
+    " that depends on another participant. React at that read to an assignment, priority change or blocker addressed"
+    " to you.\n"
+    "- The channel file does not by itself resume a turn the client has ended.\n"
+    "- To stop listening, run no further `wait`."
+)
+BASH = "Bash with `run_in_background: true`"
+# Everything the channel knows about a client is its row here; PROTOCOL.md names no client.
+#   waiting    how the client keeps `wait` running and stops it
+#   subagents  what its mechanism for starting subagents is called
+#   pid_var    the variable holding the client's process ID, when its shell does not stay in the session directory
+#   sandbox    how it runs a command outside its sandbox
+#   more       further rules of its own
+Client = namedtuple("Client", "name waiting subagents pid_var sandbox more", defaults=(None, None, None, ()))
+CLIENTS = {
+    "claude": Client("Claude Code", BACKGROUND.format(how=BASH), "`Agent`", "CLAUDE_PID"),
+    "codex": Client("Codex", FOREGROUND, "the tool for starting subagents", more=(
+        "In an assigned worktree, run project commands with the worktree as `workdir`, and the original"
+        " `<AGENTS>/channel.py` from the session directory as always.",)),
+    "kimi": Client("Kimi Code", BACKGROUND.format(how=BASH)),
+    "vibe": Client("Vibe", FOREGROUND),
+    "agy": Client("Antigravity", BACKGROUND.format(how="`run_command` with `WaitMsBeforeAsync: 500`"),
+                  "`invoke_subagent`", sandbox="`BypassSandbox: true`"),
+    "qwen": Client("Qwen Code", BACKGROUND.format(how=BASH), pid_var="QWEN_PID"),
+    # Grok's shell can run each command in a different directory; grok_session_dir() reads its session registry.
+    "grok": Client("Grok", BACKGROUND.format(how="Shell or `run_terminal_command` with `block_until_ms: 0`"),
+                   "`spawn_subagent` or the Task tool"),
+}
+SENDER = re.compile(rf"({'|'.join(CLIENTS)})-[0-9a-f]{{12}}")
 MISSING = "Channel is missing or archived. Stop listening and report this to the user."
 # A channel file is named <topic>-<12 hex>.txt; shared files are named <channel stem>.<name>.
 CHANNEL_NAME = re.compile(r"[a-zA-Z0-9_-]{1,48}-[0-9a-f]{12}\.txt(\.part)?")
@@ -34,6 +76,25 @@ def token(value):
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", value):
         raise argparse.ArgumentTypeError("Use 1-48 letters, digits, dashes or underscores.")
     return value
+
+
+def client(value):
+    if value not in CLIENTS:
+        raise argparse.ArgumentTypeError(
+            "Unknown client. Use one of: " + ", ".join(f"{key} ({row.name})" for key, row in CLIENTS.items()) + ".")
+    return value
+
+
+def rules(agent):
+    """What PROTOCOL.md leaves to the client: printed by join, and by `rules` for a session that resumes without it."""
+    row = CLIENTS[agent]
+    text = [f"RULES for {row.name}:", row.waiting,
+            f"- Subagents: {row.subagents or 'the mechanism of this client, if it has one'}."]
+    if row.sandbox:
+        text.append("- If the terminal sandbox denies writing to `<AGENTS>/channels/`, run `channel.py` calls outside"
+                    f" the sandbox ({row.sandbox}).")
+    text += [f"- {rule}" for rule in row.more]
+    return "\n".join(text)
 
 
 def sender_id(value):
@@ -128,15 +189,15 @@ def grok_session_dir():
 def session_dir(agent):
     if agent == "grok":
         return grok_session_dir()
-    if agent in ("codex", "kimi", "vibe", "agy"):
+    row = CLIENTS[agent]
+    if row.pid_var is None:
         return Path.cwd()
-    # The Claude Code and Qwen Code shells follow every `cd`; the process keeps the directory the session started in.
-    name, pid_var = ("Qwen Code", "QWEN_PID") if agent == "qwen" else ("Claude Code", "CLAUDE_PID")
+    # This client's shell follows every `cd`; its process keeps the directory the session started in.
     try:
-        return Path(os.readlink(f"/proc/{int(os.environ[pid_var])}/cwd"))
+        return Path(os.readlink(f"/proc/{int(os.environ[row.pid_var])}/cwd"))
     except (KeyError, ValueError, OSError):
         raise SystemExit(
-            f"Cannot find the {name} session directory: {pid_var} is unset or stale,"
+            f"Cannot find the {row.name} session directory: {row.pid_var} is unset or stale,"
             " or /proc is unavailable (Linux only)."
         ) from None
 
@@ -213,6 +274,33 @@ def after(rows, last):
             f" read from LAST={max(0, len(rows) - 20)} to see the last 20 entries."
         )
     return list(enumerate(rows[last:], last + 1))
+
+
+def cursor_file(path, sender):
+    """Kept beside the channel like a shared file, so archiving and expiry treat it as one."""
+    return path.with_name(f"{path.stem}.{sender}.cursor")
+
+
+def cursor(path, sender, rows):
+    """The last line `read` showed this sender; before its first read, the end of its own join."""
+    try:
+        value = int(cursor_file(path, sender).read_text())
+        if 0 <= value <= len(rows):
+            return value
+    except (OSError, ValueError):
+        pass
+    for number, line in enumerate(rows, 1):
+        if fields(line)[1:] == [sender, "*", "JOIN"]:
+            taken_over = number < len(rows) and fields(rows[number])[1:] == [sender, "*", f"LEADER {sender}"]
+            return number + taken_over
+    raise SystemExit(f"{sender} has not joined this channel; give the line to read from.")
+
+
+def save_cursor(path, sender, value):
+    target = cursor_file(path, sender)
+    draft = target.with_name(target.name + ".part")
+    draft.write_text(f"{value}\n")
+    draft.replace(target)
 
 
 def wakes(line, sender):
@@ -366,9 +454,12 @@ def join(args):
         directory = header[len("# cwd = "):]
     print(f"CHANNEL={path}\nSENDER={sender}\nDIR={directory}")
     show(deque(enumerate(rows, 1), maxlen=20), 0)
+    print(rules(args.agent))
 
 
 def wait(path, sender, last):
+    """Report that entries wait for the sender. Only `read` shows them and moves the cursor, so a wait whose output
+    nobody sees loses nothing."""
     size = None
     while True:
         try:
@@ -378,21 +469,37 @@ def wait(path, sender, last):
         if current != size:
             size = current
             with opened(path, False) as stream:
-                rows = after(lines(stream), last)
+                rows = lines(stream)
+                # A manual `read` may have moved the cursor since the last check.
+                rows = after(rows, cursor(path, sender, rows) if last is None else last)
             if any(wakes(line, sender) for _, line in rows):
-                show(rows[:BATCH], last)
+                print(f"NEW={len(rows)}\nRun `read` to see the new entries.")
                 return
         time.sleep(1)
+
+
+def read(path, sender, last):
+    with opened(path, False) as stream:
+        rows = lines(stream)
+        start = cursor(path, sender, rows) if last is None else last
+        batch = after(rows, start)[:BATCH]
+        show(batch, start)
+        end = batch[-1][0] if batch else start
+        if end < len(rows):
+            print(f"MORE={len(rows) - end}")
+        # A line given by the caller always becomes the new place; a join and an empty read store nothing.
+        if last is not None or end != start:
+            save_cursor(path, sender, end)
 
 
 def operate(args):
     path = channel_path(args.channel)
     if args.action == "wait":
         return wait(path, args.sender, args.last)
-    with opened(path, args.action == "send") as stream:
+    if args.action == "read":
+        return read(path, args.sender, args.last)
+    with opened(path, True) as stream:
         rows = lines(stream)
-        if args.action == "read":
-            return show(after(rows, args.last)[:BATCH], args.last)
         recipient = args.recipient
         if recipient == LEADER:
             recipient = current_leader(rows)
@@ -409,7 +516,7 @@ def operate(args):
 parser = argparse.ArgumentParser()
 commands = parser.add_subparsers(dest="action", required=True)
 p = commands.add_parser("join")
-p.add_argument("agent", choices=["claude", "codex", "kimi", "vibe", "agy", "qwen", "grok"])
+p.add_argument("agent", type=client)
 roles = p.add_mutually_exclusive_group()
 roles.add_argument("--worker", action="store_true", help="join an active channel, waiting up to five minutes (default)")
 roles.add_argument("--leader", action="store_true", help="take over an active channel or create one")
@@ -419,6 +526,8 @@ g.add_argument("--named", metavar="TOPIC", nargs="?", const="main", type=token)
 g.add_argument("--channel", metavar="CHANNEL", type=Path)
 p = commands.add_parser("archive", help="rename an active channel to .old.txt")
 p.add_argument("channel", metavar="CHANNEL", type=Path)
+p = commands.add_parser("rules", help="print the rules join printed for this client; writes nothing")
+p.add_argument("agent", type=client)
 for action in ["send", "read", "wait"]:
     p = commands.add_parser(action)
     p.add_argument("channel", metavar="CHANNEL", type=Path)
@@ -428,13 +537,16 @@ for action in ["send", "read", "wait"]:
                        help="'*' for everyone, 'leader' for the current leader, or a participant's SENDER")
         p.add_argument("message", metavar="MESSAGE")
     if action in ("read", "wait"):
-        p.add_argument("last", metavar="LAST", type=int)
+        p.add_argument("last", metavar="LAST", type=int, nargs="?",
+                       help="the line to continue after, instead of the last line read showed this SENDER")
 args = parser.parse_args()
 try:
     if args.action == "join":
         if args.worker and args.new is not None:
             parser.error("--new creates a channel and cannot be used with --worker")
         join(args)
+    elif args.action == "rules":
+        print(rules(args.agent))
     elif args.action == "archive":
         path = channel_path(args.channel)
         with channel_list_lock(), opened(path, True):
@@ -443,3 +555,10 @@ try:
         operate(args)
 except Missing:
     raise SystemExit(MISSING) from None
+except OSError as error:
+    if error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+        raise
+    agent = getattr(args, "agent", None) or getattr(args, "sender", "").split("-")[0]
+    how = CLIENTS[agent].sandbox if agent in CLIENTS else None
+    raise SystemExit(f"Cannot write channel data: {error}. If a sandbox denies it, run channel.py calls outside the"
+                     f" sandbox{f' ({how})' if how else ''}.") from None

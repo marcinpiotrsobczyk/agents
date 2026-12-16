@@ -125,7 +125,9 @@ class ChannelTests(unittest.TestCase):
         last = len(self.records()) + 1
         self.send(self.first, "leader", "done #3")
         self.assertEqual(self.records()[-1][1:], [self.first, self.worker, "done #3"])
-        reply = self.cli("wait", self.channel, self.worker, last).stdout
+        self.assertEqual(self.cli("wait", self.channel, self.worker, last).stdout,
+                         "NEW=1\nRun `read` to see the new entries.\n")
+        reply = self.cli("read", self.channel, self.worker, last).stdout
         self.assertIn(f"\t{self.worker}\tdone #3\n", reply)
         self.assertTrue(reply.endswith(f"LAST={last + 1}\n"))
 
@@ -322,17 +324,120 @@ finally:
             self.assertIn(expected + "\n", out)
         self.assertEqual(len(list(self.channel.parent.glob("*.txt"))), 2)  # one active, one archive
 
-    def test_missing_cursor_includes_last_own_entry(self):
-        for message in ("Taking #3", "result #3", "blocker #3"):
-            with self.subTest(message=message):
-                self.send(self.worker, self.first, message)
-                self.send(self.first, self.worker, "follow-up")
-                line = subprocess.check_output(
-                    ["awk", "-F", r"\t", "-v", f"s={self.worker}",
-                     "$2 == s {n=NR} END {print n}", self.channel], text=True)
-                recovered = self.cli("read", self.channel, self.worker, int(line) - 1).stdout
-                self.assertEqual([row.split("\t")[-1] for row in recovered.splitlines()[:-1]],
-                                 [message, "follow-up"])
+    def messages(self, output):
+        return [row.split("\t")[-1] for row in output.splitlines() if "\t" in row]
+
+    def test_read_continues_after_the_last_line_it_showed(self):
+        folder = set(self.channel.parent.iterdir())
+        last = len(self.records()) + 1
+        self.assertEqual(self.cli("read", self.channel, self.worker).stdout, f"LAST={last}\n")
+        self.assertEqual(set(self.channel.parent.iterdir()), folder)  # A join and an empty read store nothing.
+        self.send(self.first, self.worker, "task #1")
+        self.send(self.worker, "leader", "Taking #1")
+        self.send(self.first, "*", "for everyone")
+        shown = self.cli("read", self.channel, self.worker).stdout
+        self.assertEqual(self.messages(shown), ["task #1", "Taking #1", "for everyone"])
+        self.assertTrue(shown.endswith(f"LAST={last + 3}\n"))
+        self.assertEqual(self.cli("read", self.channel, self.worker).stdout, f"LAST={last + 3}\n")
+        place = self.channel.with_name(f"{self.channel.stem}.{self.worker}.cursor")
+        self.assertEqual(place.read_text(), f"{last + 3}\n")
+        # Every participant has its own place; the creator's starts at its own join.
+        self.assertEqual(self.messages(self.cli("read", self.channel, self.first).stdout),
+                         ["JOIN", "task #1", "Taking #1", "for everyone"])
+        # A leader that takes over starts after its own JOIN and LEADER entries.
+        leader = self.join("codex", "--leader")["SENDER"]
+        self.send(self.worker, "leader", "result #1")
+        self.assertEqual(self.messages(self.cli("read", self.channel, leader).stdout), ["result #1"])
+        # A given line rewinds and becomes the new place.
+        again = self.cli("read", self.channel, self.worker, last).stdout
+        self.assertEqual(self.messages(again)[:3], ["task #1", "Taking #1", "for everyone"])
+        self.assertEqual(self.messages(self.cli("read", self.channel, self.worker).stdout), [])
+        # The place stays beside the archive, like a shared file.
+        self.cli("archive", self.channel)
+        self.assertTrue(place.exists())
+
+    def test_read_shows_batches_of_thirty_and_says_how_many_remain(self):
+        for number in range(35):
+            self.send(self.first, "*", f"entry {number}")
+        first = self.cli("read", self.channel, self.worker).stdout
+        self.assertEqual(self.messages(first), [f"entry {number}" for number in range(30)])
+        self.assertTrue(first.endswith("MORE=5\n"))
+        rest = self.cli("read", self.channel, self.worker).stdout
+        self.assertEqual(self.messages(rest), [f"entry {number}" for number in range(30, 35)])
+        self.assertNotIn("MORE=", rest)
+        unknown = self.cli("read", self.channel, "codex-ffffffffffff", check=False)
+        self.assertNotEqual(unknown.returncode, 0)
+        self.assertIn("has not joined this channel", unknown.stderr)
+
+    def test_wait_announces_entries_and_only_read_consumes_them(self):
+        def listen():
+            proc = subprocess.Popen([sys.executable, self.script, "wait", self.channel, self.worker],
+                                    cwd=self.directory, env=self.env, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True)
+            self.addCleanup(self.reap, proc)
+            return proc
+
+        listener = listen()
+        self.send(self.worker, "*", "my own entry")
+        self.send(self.first, self.first, "others' conversation")
+        time.sleep(1.5)
+        self.assertIsNone(listener.poll())  # Neither wakes the worker.
+        self.send(self.first, self.worker, "for you")
+        out, err = listener.communicate(timeout=5)
+        self.assertEqual(out, "NEW=3\nRun `read` to see the new entries.\n", err)
+        # Nobody saw that output: nothing is lost, the next listener reports the same entries.
+        self.assertIn("NEW=3", self.cli("wait", self.channel, self.worker).stdout)
+        self.assertEqual(self.messages(self.cli("read", self.channel, self.worker).stdout),
+                         ["my own entry", "others' conversation", "for you"])
+        # After the read there is nothing to announce.
+        listener = listen()
+        time.sleep(1.5)
+        self.assertIsNone(listener.poll())
+
+    def test_rules_cover_every_client_and_come_with_join(self):
+        expected = {
+            "claude": ("RULES for Claude Code:", "Bash with `run_in_background: true`", "Subagents: `Agent`"),
+            "kimi": ("RULES for Kimi Code:", "Bash with `run_in_background: true`"),
+            "qwen": ("RULES for Qwen Code:", "Bash with `run_in_background: true`"),
+            "agy": ("RULES for Antigravity:", "`run_command` with `WaitMsBeforeAsync: 500`", "`invoke_subagent`",
+                    "`BypassSandbox: true`"),
+            "grok": ("RULES for Grok:", "`run_terminal_command` with `block_until_ms: 0`", "`spawn_subagent`"),
+            "codex": ("RULES for Codex:", "long tool wait", "roughly once a minute", "worktree as `workdir`"),
+            "vibe": ("RULES for Vibe:", "long tool wait", "roughly once a minute"),
+        }
+        before = (set(self.channel.parent.iterdir()), self.channel.read_bytes())
+        for agent, phrases in expected.items():
+            text = self.cli("rules", agent).stdout
+            for phrase in phrases:
+                self.assertIn(phrase, text, agent)
+            self.assertIn("To stop listening", text)
+        self.assertEqual((set(self.channel.parent.iterdir()), self.channel.read_bytes()), before)
+        self.assertTrue(self.cli("join", "kimi", "--channel", self.channel).stdout
+                        .endswith(self.cli("rules", "kimi").stdout))
+        # An unknown name lists the valid ones, and those are all PROTOCOL.md needs to say about clients.
+        unknown = self.cli("join", "antigravity", "--channel", self.channel, check=False)
+        self.assertNotEqual(unknown.returncode, 0)
+        listed = dict(pair.rstrip(".)").split(" (", 1) for pair in
+                      unknown.stderr.split("Use one of: ")[1].strip().split(", "))
+        self.assertEqual(set(listed), set(expected))
+        protocol = (SOURCE.parent / "PROTOCOL.md").read_text()
+        for name in (*listed.values(), "run_in_background", "WaitMsBeforeAsync", "block_until_ms", "BypassSandbox"):
+            self.assertNotIn(name, protocol)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    def test_denied_write_names_the_way_out_of_the_sandbox(self):
+        sender = self.join("agy", "--channel", self.channel)["SENDER"]
+        self.send(self.first, sender, "task")
+        folder = self.channel.parent
+        folder.chmod(0o555)
+        self.addCleanup(folder.chmod, 0o755)
+        for args in (("read", self.channel, sender), ("join", "agy", "--new")):
+            result = self.cli(*args, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("outside the sandbox (`BypassSandbox: true`)", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+        result = self.cli("read", self.channel, self.worker, check=False)
+        self.assertIn("outside the sandbox.", result.stderr)
 
     def test_cwd_clients_use_cwd_as_session_dir(self):
         for agent in ("kimi", "vibe", "agy"):
@@ -341,10 +446,7 @@ finally:
                 self.assertTrue(sender.startswith(f"{agent}-"))
                 self.send(sender, "leader", f"{agent} result")
                 self.send(self.first, sender, f"{agent} reply")
-                last_own = subprocess.check_output(
-                    ["awk", "-F", r"\t", "-v", f"s={sender}",
-                     "$2 == s {n=NR} END {print n}", self.channel], text=True)
-                read = self.cli("read", self.channel, sender, int(last_own) - 1).stdout
+                read = self.cli("read", self.channel, sender).stdout
                 self.assertIn(f"{agent} result", read)
                 self.assertIn(f"{agent} reply", read)
                 elsewhere = self.directory / f"elsewhere-{agent}"
@@ -361,8 +463,8 @@ finally:
         self.cli("send", self.channel, joined["SENDER"], "leader", "from elsewhere", cwd=elsewhere)
         self.assertEqual(self.records()[-1][1:], [joined["SENDER"], self.first, "from elsewhere"])
         self.send(self.first, joined["SENDER"], "reply")
-        last = len(self.records())
-        reply = self.cli("wait", self.channel, joined["SENDER"], last - 1, cwd=elsewhere).stdout
+        self.assertIn("NEW=2", self.cli("wait", self.channel, joined["SENDER"], cwd=elsewhere).stdout)
+        reply = self.cli("read", self.channel, joined["SENDER"], cwd=elsewhere).stdout
         self.assertIn(f"\t{joined['SENDER']}\treply\n", reply)
         # Without --channel, a join still picks only its own session directory's channels.
         own = self.join("codex", "--leader", cwd=elsewhere)
@@ -489,23 +591,23 @@ finally:
         self.assertIn("GROK_SESSION_ID", conflict.stderr)
 
     @unittest.skipUnless(Path("/proc/self/cwd").exists(), "Claude session lookup requires Linux")
-    def test_switch_client_uses_saved_cursor(self):
-        saved_last = len(self.records()) + 1
-        self.send(self.worker, "leader", "before takeover")
+    def test_switch_client_reads_on_as_the_old_id_then_joins(self):
+        self.send(self.first, self.worker, "before the switch")
         # Give the Claude CLI a live process whose startup directory is the workspace.
         with subprocess.Popen([sys.executable, "-c", "input()"], cwd=self.directory,
                               stdin=subprocess.PIPE) as claude:
             try:
                 self.env["CLAUDE_PID"] = str(claude.pid)
-                joined = self.join("claude", "--channel", self.channel)
-                new_id = joined["SENDER"]
+                # The new client first reads to the end under the old ID, whose place the script kept.
+                caught_up = self.cli("read", self.channel, self.worker).stdout
+                self.assertEqual(self.messages(caught_up), ["before the switch"])
+                self.assertNotIn("MORE=", caught_up)
+                new_id = self.join("claude", "--channel", self.channel)["SENDER"]
                 self.assertTrue(new_id.startswith("claude-"))
-                self.assertGreater(int(joined["LAST"]), saved_last)
                 self.send(new_id, "*", f"LEADER {new_id}")
-                self.send(self.worker, "leader", "after takeover")
-                recovered = self.cli("read", self.channel, new_id, saved_last).stdout
-                self.assertTrue(recovered.startswith(f"{saved_last + 1}\t"))
-                self.assertIn(f"\t{self.first}\tbefore takeover\n", recovered)
+                self.send(self.first, "leader", "after takeover")
+                recovered = self.cli("read", self.channel, new_id).stdout
+                self.assertEqual(self.messages(recovered), ["after takeover"])
                 self.assertIn(f"\t{new_id}\tafter takeover\n", recovered)
             finally:
                 claude.terminate()
