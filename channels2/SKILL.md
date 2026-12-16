@@ -22,6 +22,6 @@ disable-model-invocation: true
   ```
   Treat the messages as context for the user's request in this window. A long message arrives as a file path: read that whole file. When the output says more are unread, run `read` again. `read <me> --list` shows one line per message and `read <me> --id N` opens one again. `clear` archives the topic for every window, so run it only when the user asks.
 
-- **Wait for a reply** (only when the user asks to wait or listen): `python3 <DIR>/channels2.py wait <me>` ends when a message for you arrives. It shows none, so run `read` then. In Claude Code, Kimi Code, Antigravity, Qwen Code and Grok run it in the background; in Codex and Vibe in the foreground. Start it again only while the user still wants you to wait. If it reports that another process already waits under your name, a second window is using the name: tell the user.
+- **Wait for a reply** (only when the user asks to wait or listen): `python3 <DIR>/channels2.py wait <me>` ends when a message for you arrives. It shows none, so run `read` then, and start the next `wait` only after that `read` has returned: one started earlier reports the same message again. In Claude Code, Kimi Code, Antigravity, Qwen Code and Grok run it in the background; in Codex and Vibe in the foreground. Start it again only while the user still wants you to wait. If it reports that another process already waits under your name, a second window is using the name: tell the user.
 
 In Antigravity, use `BypassSandbox: true` if the sandbox blocks writing to `<DIR>/data/`.

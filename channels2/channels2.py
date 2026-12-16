@@ -99,8 +99,9 @@ def save_cursors(cursors_path, cursors):
 
 
 def addressed(to, name):
-    """`claude` addresses the window `claude` and every `claude-<project>` window."""
-    return to == "*" or name == to or name.startswith(to + "-")
+    """`claude` addresses the window `claude` and every `claude-<project>` window. A name with a dash is one
+    window: `claude-agents` must not reach `claude-agents-wt-roles`."""
+    return to == "*" or name == to or ("-" not in to and name.startswith(to + "-"))
 
 
 def unread(entries, cursors, reader):

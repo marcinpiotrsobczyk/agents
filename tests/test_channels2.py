@@ -112,12 +112,14 @@ class Channels2Tests(unittest.TestCase):
         for name in ("claude", "claude-a", "claude-b"):
             self.assertIn("For every claude window", self.out("read", name))
         self.assertIn("No unread messages", self.out("read", "claudette"))
+        # A name with a dash is one window, not a prefix: a worktree's window must not get its neighbour's mail.
+        self.assertIn("No unread messages", self.out("read", "codex-a-wt-roles"))
         self.assertIn("In review topic", self.out("read", "claude-a", "--topic", "review"))
 
         # A name nobody used is most likely a typo: the message is kept, and the sender is told.
         typo = self.out("send", "agy-a", "--to", "codx-a", "lost?")
         self.assertIn("no window named `codx-a`", typo)
-        self.assertIn("claude-a, claude-b, claudette, codex-a, codex-b", typo)
+        self.assertIn("claude-a, claude-b, claudette, codex-a, codex-a-wt-roles, codex-b", typo)
         self.assertNotIn("Note:", self.out("send", "agy-a", "--to", "codex", "known client"))
         self.assertNotIn("Note:", self.out("send", "agy-a", "--to", "codex-b", "known window"))
 
