@@ -1,30 +1,34 @@
+from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "channels2" / "channels2.py"
+INLINE_LIMIT = 8000
 
 
 class Channels2Tests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name) / "data"
-        self.ws = Path(self.tmp.name) / "project"
+        self.base = Path(self.tmp.name)
+        self.root = self.base / "data"
+        self.ws = self.base / "project"
         self.ws.mkdir()
         self.env = {**os.environ, "CHANNELS2_ROOT": str(self.root)}
 
-    def run_cli(self, *args, stdin=None, check=True):
+    def run_cli(self, *args, stdin=None, check=True, cwd=None, script=SCRIPT, env=None):
         res = subprocess.run(
-            [sys.executable, str(SCRIPT), *args],
-            cwd=self.ws,
-            env=self.env,
+            [sys.executable, str(script), *args],
+            cwd=cwd or self.ws,
+            env=env or self.env,
             input=stdin,
             capture_output=True,
             text=True,
@@ -34,53 +38,219 @@ class Channels2Tests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         return res
 
-    def test_multiline_markdown_preserved_and_cursor_auto_advances(self):
+    def out(self, *args, **kwargs):
+        return self.run_cli(*args, **kwargs).stdout
+
+    def stored(self, topic="main"):
+        return [json.loads(line) for line in (self.root / f"{topic}.jsonl").read_text().splitlines()]
+
+    def test_multiline_markdown_preserved_and_only_read_marks_it_read(self):
         payload = "Here is the traceback:\n\n```python\ndef foo():\n\treturn 1 / 0\n```\n\nWhy does it fail?"
-        out = self.run_cli("send", "claude", stdin=payload).stdout
-        self.assertIn("Sent #1 to main", out)
+        self.assertIn("Sent #1 to main", self.out("send", "claude-a", stdin=payload))
 
         # Sender does not see their own message on read.
-        self.assertIn("No unread messages", self.run_cli("read", "claude").stdout)
+        self.assertIn("No unread messages", self.out("read", "claude-a"))
 
         # Peek does not advance cursor.
-        peek = self.run_cli("read", "agy", "--peek").stdout
+        peek = self.out("read", "agy-a", "--peek")
         self.assertIn("def foo():\n\treturn 1 / 0", peek)
-        self.assertIn("from `claude` -> `*`", peek)
+        self.assertIn("from `claude-a` -> `*`", peek)
 
         # Real read returns full markdown and advances cursor.
-        read1 = self.run_cli("read", "agy").stdout
-        self.assertIn(payload, read1)
-        self.assertIn("No unread messages", self.run_cli("read", "agy").stdout)
+        self.assertIn(payload, self.out("read", "agy-a"))
+        self.assertIn("No unread messages", self.out("read", "agy-a"))
 
-        # --all still shows history without moving cursor.
-        all_out = self.run_cli("read", "agy", "--all").stdout
-        self.assertIn(payload, all_out)
+        # The message stays reachable: one line in the list, in full by number.
+        listed = self.out("read", "agy-a", "--list")
+        self.assertIn("#1 ", listed)
+        self.assertIn("claude-a -> *", listed)
+        self.assertNotIn("def foo", listed)
+        self.assertIn(payload, self.out("read", "agy-a", "--id", "1"))
+        self.assertIn("No unread messages", self.out("read", "agy-a"))
+        missing = self.run_cli("read", "agy-a", "--id", "7", check=False)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("no message #7", missing.stderr)
 
-    def test_targeted_to_and_topics(self):
-        self.run_cli("send", "agy", "--to", "codex", "Only for codex")
-        self.run_cli("send", "agy", "--topic", "review", "In review topic")
+    def test_one_mailbox_whatever_the_directory(self):
+        sub, other = self.ws / "sub", self.base / "other-project"
+        sub.mkdir()
+        other.mkdir()
+        self.run_cli("send", "claude-a", "from the project root")
+        self.assertIn("from the project root", self.out("read", "codex-a", cwd=sub))
+        self.assertIn("from the project root", self.out("read", "grok-b", cwd=other))
+        self.assertEqual({path.name for path in self.root.iterdir()},
+                         {"main.jsonl", "main.cursors.json", "main.lock"})
 
-        self.assertIn("No unread messages", self.run_cli("read", "claude").stdout)
-        self.assertIn("Only for codex", self.run_cli("read", "codex").stdout)
-        self.assertIn("In review topic", self.run_cli("read", "claude", "--topic", "review").stdout)
+    def test_default_mailbox_sits_next_to_the_real_script(self):
+        # As installed: every client reaches the same script through its own symlink.
+        real = self.base / "install" / "channels2"
+        real.mkdir(parents=True)
+        shutil.copyfile(SCRIPT, real / "channels2.py")
+        links = []
+        for client in ("claude", "codex"):
+            skills = self.base / client / "skills"
+            skills.mkdir(parents=True)
+            (skills / "channels2").symlink_to(real, target_is_directory=True)
+            links.append(skills / "channels2" / "channels2.py")
+        env = {key: value for key, value in os.environ.items() if key != "CHANNELS2_ROOT"}
+        elsewhere = self.base / "elsewhere"
+        elsewhere.mkdir()
+        self.run_cli("send", "claude-a", "through the claude link", script=links[0], env=env)
+        read = self.out("read", "codex-b", script=links[1], env=env, cwd=elsewhere)
+        self.assertIn("through the claude link", read)
+        self.assertTrue((real / "data" / "main.jsonl").is_file())
+        self.assertFalse((self.ws / "data").exists())
+        self.assertFalse((elsewhere / "data").exists())
 
-    def test_wait_wakes_on_incoming_message(self):
-        def delayed_send():
-            time.sleep(0.4)
-            self.run_cli("send", "claude", "Wake up agy!")
+    def test_recipients_topics_and_unknown_names(self):
+        self.run_cli("send", "agy-a", "--to", "codex-a", "Only for codex-a")
+        self.run_cli("send", "agy-a", "--to", "claude", "For every claude window")
+        self.run_cli("send", "agy-a", "--topic", "review", "In review topic")
 
-        t = threading.Thread(target=delayed_send, daemon=True)
-        t.start()
-        res = self.run_cli("wait", "agy", "--timeout", "5")
-        t.join(timeout=2)
-        self.assertIn("Wake up agy!", res.stdout)
-        self.assertIn("No unread messages", self.run_cli("read", "agy").stdout)
+        self.assertIn("No unread messages", self.out("read", "codex-b"))
+        self.assertIn("Only for codex-a", self.out("read", "codex-a"))
+        for name in ("claude", "claude-a", "claude-b"):
+            self.assertIn("For every claude window", self.out("read", name))
+        self.assertIn("No unread messages", self.out("read", "claudette"))
+        self.assertIn("In review topic", self.out("read", "claude-a", "--topic", "review"))
 
-    def test_clear_archives_topic(self):
-        self.run_cli("send", "claude", "Old message")
-        out = self.run_cli("clear").stdout
-        self.assertIn("Archived main", out)
-        self.assertIn("No unread messages", self.run_cli("read", "agy").stdout)
+        # A name nobody used is most likely a typo: the message is kept, and the sender is told.
+        typo = self.out("send", "agy-a", "--to", "codx-a", "lost?")
+        self.assertIn("no window named `codx-a`", typo)
+        self.assertIn("claude-a, claude-b, claudette, codex-a, codex-b", typo)
+        self.assertNotIn("Note:", self.out("send", "agy-a", "--to", "codex", "known client"))
+        self.assertNotIn("Note:", self.out("send", "agy-a", "--to", "codex-b", "known window"))
+
+        before = self.stored()
+        for args in (("send", "agy-a", "--to", "agy-a", "to myself"), ("send", "agy-a", "   "),
+                     ("send", "bad name", "x"), ("send", "agy-a", "--to", "a.b", "x")):
+            result = self.run_cli(*args, check=False)
+            self.assertNotEqual(result.returncode, 0, args)
+        self.assertEqual(self.stored(), before)
+
+    def test_new_name_gets_what_was_just_shared_but_not_the_old_history(self):
+        self.root.mkdir()
+        old = (datetime.now(timezone.utc) - timedelta(hours=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with (self.root / "main.jsonl").open("w") as stream:
+            for number in (1, 2, 3):
+                stream.write(json.dumps({"id": number, "ts": old, "sender": "claude-a", "to": "*",
+                                         "body": f"ancient {number}"}) + "\n")
+        (self.root / "main.cursors.json").write_text(json.dumps({"kimi-a": 2}))
+        self.run_cli("send", "claude-a", "just shared")
+
+        first = self.out("read", "codex-new")
+        self.assertIn("just shared", first)
+        self.assertNotIn("ancient", first)
+        self.assertIn("3 older messages are not shown", first)
+        self.assertIn("No unread messages", self.out("read", "codex-new"))
+        self.assertIn("ancient 2", self.out("read", "codex-new", "--list"))
+        self.assertIn("ancient 2", self.out("read", "codex-new", "--id", "2"))
+
+        # A name that read here before continues from its own place, however old.
+        resumed = self.out("read", "kimi-a")
+        self.assertNotIn("ancient 2", resumed)
+        self.assertIn("ancient 3", resumed)
+        self.assertIn("just shared", resumed)
+        self.assertNotIn("older messages", resumed)
+
+    def test_read_is_capped_and_marks_only_what_it_printed(self):
+        bodies = [f"message {number}\n" + "x" * 3000 for number in range(1, 6)]
+        for body in bodies:
+            self.run_cli("send", "claude-a", stdin=body)
+
+        seen, rounds = "", 0
+        while True:
+            output = self.out("read", "codex-a")
+            if "No unread messages" in output:
+                break
+            self.assertLess(len(output), INLINE_LIMIT + 1000)
+            seen += output
+            rounds += 1
+            more = "more unread: run `read` again." in output
+            self.assertEqual(more, rounds < 3, output[-80:])
+        self.assertEqual(rounds, 3)
+        for body in bodies:
+            self.assertEqual(seen.count(body), 1)
+        self.assertIn("3 more unread", seen)
+        self.assertIn("1 more unread", seen)
+        self.assertEqual(json.loads((self.root / "main.cursors.json").read_text())["codex-a"], 5)
+
+    def test_long_message_arrives_as_a_file(self):
+        body = "# Report\n\n" + "\n".join(f"line {number} " + "y" * 60 for number in range(400))
+        self.assertGreater(len(body), INLINE_LIMIT)
+        self.run_cli("send", "claude-a", stdin=body)
+        self.run_cli("send", "claude-a", "short one after it")
+
+        output = self.out("read", "codex-a")
+        self.assertLess(len(output), 1000)
+        self.assertIn(f"This message has {len(body)} characters", output)
+        self.assertIn("short one after it", output)
+        path = self.root / "main.1.md"
+        self.assertIn(str(path), output)
+        self.assertEqual(path.read_text(), body + "\n")
+        self.assertIn("No unread messages", self.out("read", "codex-a"))
+
+        path.unlink()
+        self.assertIn(str(path), self.out("read", "codex-a", "--id", "1"))
+        self.assertEqual(path.read_text(), body + "\n")
+        self.run_cli("clear")
+        self.assertFalse(path.exists())
+        self.assertIn(body, next(self.root.glob("main.jsonl.old.*")).read_text().replace("\\n", "\n"))
+
+    def test_wait_announces_a_message_without_consuming_it(self):
+        waiting = subprocess.Popen([sys.executable, str(SCRIPT), "wait", "agy-a"], cwd=self.ws, env=self.env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(waiting.kill)
+        guard = self.root / "main.agy-a.wait"
+        deadline = time.monotonic() + 5
+        while not (guard.exists() and guard.read_text().strip()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+        # Two windows must not share a name: the second listener is refused.
+        second = self.run_cli("wait", "agy-a", "--timeout", "1", check=False)
+        self.assertNotEqual(second.returncode, 0)
+        self.assertIn(f"process {waiting.pid} already waits as `agy-a`", second.stderr)
+
+        self.run_cli("send", "claude-a", "--to", "codex-a", "not for agy")
+        time.sleep(0.7)
+        self.assertIsNone(waiting.poll())
+        self.run_cli("send", "claude-a", "Wake up agy!")
+        stdout, stderr = waiting.communicate(timeout=5)
+        self.assertEqual(waiting.returncode, 0, stderr)
+        self.assertIn("1 unread in main for agy-a: run `read agy-a` now.", stdout)
+        self.assertNotIn("Wake up agy!", stdout)
+
+        # Nobody saw that output? Nothing is lost: a later wait rings again and read still delivers.
+        self.assertIn("1 unread", self.out("wait", "agy-a", "--timeout", "5"))
+        self.assertIn("Wake up agy!", self.out("read", "agy-a"))
+        self.assertIn("No unread messages", self.out("read", "agy-a"))
+
+        idle = self.run_cli("wait", "agy-a", "--timeout", "1", check=False)
+        self.assertEqual(idle.returncode, 1)
+        self.assertIn("No message for agy-a in main within 1 s.", idle.stderr)
+
+    def test_clear_archives_topic_and_never_overwrites_an_archive(self):
+        # Four rounds within one second: at least two of them share a timestamp.
+        for number in range(4):
+            self.run_cli("send", "claude-a", f"generation {number}")
+            self.assertIn("Archived main", self.out("clear"))
+        self.assertIn("Nothing to archive", self.out("clear"))
+        archives = sorted(self.root.glob("main.jsonl.old.*"))
+        self.assertEqual(len(archives), 4)
+        self.assertEqual(sorted(json.loads(path.read_text())["body"] for path in archives),
+                         [f"generation {number}" for number in range(4)])
+        self.assertIn("No unread messages", self.out("read", "agy-a"))
+
+    def test_line_cut_by_a_crashed_writer_costs_only_itself(self):
+        self.run_cli("send", "claude-a", "before the crash")
+        with (self.root / "main.jsonl").open("a") as stream:
+            stream.write('{"id": 2, "ts": "2026-01-01T00:00:00Z", "sen')
+        self.assertIn("Sent #2", self.out("send", "claude-a", "after the crash"))
+        output = self.out("read", "agy-a")
+        self.assertIn("before the crash", output)
+        self.assertIn("after the crash", output)
+        self.assertEqual([entry["id"] for entry in map(json.loads, (self.root / "main.jsonl").read_text()
+                                                       .splitlines()[::2])], [1, 2])
 
 
 if __name__ == "__main__":

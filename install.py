@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Link the channel and webchat skills into Claude Code, Codex, Kimi Code, Vibe, Antigravity, Qwen Code and Grok configuration directories."""
+"""Link the channel, channels2 and webchat skills into Claude Code, Codex, Kimi Code, Vibe, Antigravity, Qwen Code and Grok configuration directories."""
 import argparse
 import os
 from pathlib import Path
@@ -8,6 +8,8 @@ import shutil
 import sys
 
 REPO = Path(__file__).resolve().parent
+# (name under ROOT/skills, directory in this repository)
+SKILLS = (("channel", "skill"), ("channels2", "channels2"), ("webchat", "webchat"))
 MARKERS = (".credentials.json", "history.jsonl")
 EXTRA_ROOTS = "CHANNEL_INSTALL_EXTRA_ROOTS"
 MATERIALIZE_ENV = "CHANNEL_INSTALL_MATERIALIZE"
@@ -65,13 +67,18 @@ def materialize(repo, dest):
     return dest
 
 
+def skills_in(base):
+    """(name under ROOT/skills, directory to link) for the tree at base."""
+    return tuple((name, base / directory) for name, directory in SKILLS)
+
+
 def skill_sources(repo, materialize_arg):
-    """(name under ROOT/skills, directory to link) after optional --materialize."""
+    """The skills to link, after optional --materialize."""
     if materialize_arg is None:
-        return (("channel", repo / "skill"), ("channels2", repo / "channels2"), ("webchat", repo / "webchat"))
+        return skills_in(repo)
     dest = default_materialize_dir() if materialize_arg == "" else Path(materialize_arg)
     materialize(repo, dest)
-    return (("channel", dest / "skill"), ("channels2", dest / "channels2"), ("webchat", dest / "webchat"))
+    return skills_in(dest)
 
 
 def env_root(name):
@@ -148,7 +155,8 @@ def preflight(targets, sources):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Install the channel and webchat skills at ROOT/skills/channel and ROOT/skills/webchat.\n"
+        description="Install the channel, channels2 and webchat skills at ROOT/skills/channel,"
+                    " ROOT/skills/channels2 and ROOT/skills/webchat.\n"
                     "Pass --claude, --codex, --kimi, --vibe, --agy, --qwen or --grok to install only in the directories you list.\n"
                     "With none of these options, the installer uses the default profiles and any extra\n"
                     "Claude Code, Codex, Kimi Code, Vibe, Antigravity, Qwen Code or Grok directories"
@@ -182,12 +190,12 @@ def main():
     parser.add_argument("--grok", metavar="ROOT", action="append", default=[],
                         help="a Grok home directory; repeatable")
     args = parser.parse_args()
-    for _, source in (("channel", REPO / "skill"), ("webchat", REPO / "webchat")):
+    for _, source in skills_in(REPO):
         if not (source / "SKILL.md").is_file():
             sys.exit(f"Missing {source / 'SKILL.md'}; run install.py from the channel repository.")
     if args.dry_run and args.materialize is not None:
         dest = default_materialize_dir() if args.materialize == "" else Path(args.materialize)
-        skills = (("channel", dest / "skill"), ("webchat", dest / "webchat"))
+        skills = skills_in(dest)
         print(f"would materialize: {REPO} -> {dest}")
     else:
         skills = skill_sources(REPO, args.materialize)

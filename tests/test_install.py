@@ -263,17 +263,41 @@ class InstallTests(Sandbox):
         grok = self.profile(".grok")
         result = self.install("--materialize", store, "--grok", grok)
         self.assertIn(f"materialized: {self.repo} -> {store}", result.stdout)
-        self.skills = {"channel": store / "skill", "webchat": store / "webchat"}
+        self.skills = {"channel": store / "skill", "channels2": store / "channels2", "webchat": store / "webchat"}
         self.assertLinked(grok)
+        self.assertEqual(len(self.created(result.stdout)), 3)
         self.assertTrue((store / "channel.py").is_file())
         self.assertTrue((store / "channels").is_dir())
-        marker = store / "channels" / "keep-me.txt"
-        marker.write_text("data\n")
+        self.assertTrue((store / "channels2" / "channels2.py").is_file())
+        self.assertTrue((store / "channels2" / "agents" / "openai.yaml").is_file())
+        markers = [store / "channels" / "keep-me.txt", store / "channels2" / "data" / "main.jsonl"]
+        for marker in markers:
+            marker.write_text("data\n")
         (self.repo / "skill" / "SKILL.md").write_text(
             (self.repo / "skill" / "SKILL.md").read_text() + "\n")
         result = self.install("--materialize", store, "--grok", grok)
         self.assertIn("already linked (grok)", result.stdout)
-        self.assertEqual(marker.read_text(), "data\n")
+        for marker in markers:
+            self.assertEqual(marker.read_text(), "data\n")
+
+    def test_materialize_dry_run_lists_every_skill_and_writes_nothing(self):
+        store = self.base / "share" / "agents"
+        grok = self.profile(".grok")
+        before = self.snapshot()
+        result = self.install("--dry-run", "--materialize", store, "--grok", grok)
+        self.assertIn(f"would materialize: {self.repo} -> {store}", result.stdout)
+        for name, directory in (("channel", "skill"), ("channels2", "channels2"), ("webchat", "webchat")):
+            self.assertIn(f"would link (grok): {grok / 'skills' / name} -> {store / directory}", result.stdout)
+        self.assertFalse(store.exists())
+        self.assertEqual(self.snapshot(), before)
+
+    def test_every_skill_needs_its_skill_file(self):
+        root = self.profile(".claude", "history.jsonl")
+        (self.repo / "channels2" / "SKILL.md").unlink()
+        result = self.install(check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(self.repo / "channels2" / "SKILL.md"), result.stderr)
+        self.assertFalse(os.path.lexists(root / "skills"))
 
     def test_same_root_from_multiple_sources_links_each_skill_once(self):
         root = self.profile(".claude", "history.jsonl")
@@ -287,6 +311,8 @@ class InstallTests(Sandbox):
         before = self.snapshot()
         result = self.install("--dry-run")
         self.assertIn(f"would link (claude): {root / 'skills' / 'channel'} -> {self.skill}", result.stdout)
+        self.assertIn(f"would link (claude): {root / 'skills' / 'channels2'} -> {self.skills['channels2']}",
+                      result.stdout)
         self.assertIn(f"would link (claude): {root / 'skills' / 'webchat'} -> {self.skills['webchat']}", result.stdout)
         self.assertEqual(self.created(result.stdout), [])
         self.assertEqual(self.snapshot(), before)

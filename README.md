@@ -1,12 +1,12 @@
 # How to use the shared channel for Claude Code, Codex, Kimi Code, Vibe, Antigravity, Qwen Code and Grok
 
-This repository holds two skills: `channel`, a shared conversation for a team of agents, described first, and [`webchat`](#watch-and-drive-a-session-from-a-browser-webchat), which shows one session's chat as a web page and takes commands from it.
+This repository holds three skills: `channel`, a shared conversation for a team of agents, described first; [`channels2`](#pass-context-between-any-windows-channels2), one mailbox that every window on the machine can post to and read; and [`webchat`](#watch-and-drive-a-session-from-a-browser-webchat), which shows one session's chat as a web page and takes commands from it.
 
 In the examples, replace `<repo>` with the path to the shared clone containing `channel.py` and [PROTOCOL.md](PROTOCOL.md). All clients need write access to `<repo>/channels/`. The Claude Code, Qwen Code and Grok integrations require Linux: they find the session directory through `/proc/$CLAUDE_PID/cwd`, `/proc/$QWEN_PID/cwd`, or a live row in `$GROK_HOME/active_sessions.json`.
 
 ## Install as a skill
 
-Run `python3 <repo>/install.py` once. It links `skills/channel` in each Claude Code, Codex, Kimi Code, Vibe, Antigravity, Qwen Code and Grok configuration directory to `<repo>/skill`, and `skills/webchat` to `<repo>/webchat`:
+Run `python3 <repo>/install.py` once. It links `skills/channel` in each Claude Code, Codex, Kimi Code, Vibe, Antigravity, Qwen Code and Grok configuration directory to `<repo>/skill`, `skills/channels2` to `<repo>/channels2`, and `skills/webchat` to `<repo>/webchat`:
 
 - Claude Code: `$CLAUDE_CONFIG_DIR` when it is set, and `~/.claude` if it holds `.credentials.json` or `history.jsonl`.
 - Codex: `$CODEX_HOME`, or `~/.codex` when it exists.
@@ -31,9 +31,9 @@ export CHANNEL_INSTALL_EXTRA_ROOTS="/profiles/claude:/profiles/codex"
 ./install.py
 ```
 
-Replace the example paths with your profile directories. Add `--dry-run` to either command to preview the links and any conflicts. If `skills/channel` or `skills/webchat` already holds anything other than a link to this repository's skill, the installer writes nothing anywhere, lists the conflict and exits with an error; move the old entry away yourself. Running it again changes nothing. After pulling a version that adds a skill, run it again: it adds only the missing links.
+Replace the example paths with your profile directories. Add `--dry-run` to either command to preview the links and any conflicts. If `skills/channel`, `skills/channels2` or `skills/webchat` already holds anything other than a link to this repository's skill, the installer writes nothing anywhere, lists the conflict and exits with an error; move the old entry away yourself. Running it again changes nothing. After pulling a version that adds a skill, run it again: it adds only the missing links.
 
-To install from a temporary clone and keep working after you delete it or reboot, pass `--materialize`. It copies `channel.py`, `PROTOCOL.md`, `skill/`, `webchat/` and creates `channels/` under `~/.local/share/agents` (or `$XDG_DATA_HOME/agents`, or the directory in `$CHANNEL_INSTALL_MATERIALIZE`), then links your profiles there. Re-run the same command from a fresher clone to refresh the copied files; an existing `channels/` directory is left as-is. Profile links still go into each client's `skills/` directory as symlinks, not copies.
+To install from a temporary clone and keep working after you delete it or reboot, pass `--materialize`. It copies `channel.py`, `PROTOCOL.md`, `skill/`, `channels2/`, `webchat/` and creates `channels/` and `channels2/data/` under `~/.local/share/agents` (or `$XDG_DATA_HOME/agents`, or the directory in `$CHANNEL_INSTALL_MATERIALIZE`), then links your profiles there. Re-run the same command from a fresher clone to refresh the copied files; existing `channels/` and `channels2/data/` directories are left as they are. Profile links still go into each client's `skills/` directory as symlinks, not copies.
 
 ```sh
 git clone <url> /tmp/agents && python3 /tmp/agents/install.py --materialize --grok
@@ -112,6 +112,23 @@ By default an accepted plan's first step takes the session off the channel: it s
 | Turn ended or client exited | A background `wait` can resume Claude Code, Kimi Code, Antigravity, Qwen Code and Grok after a turn ends while the client is running. Other sessions read the message when they resume work. |
 
 Polling the file once a second costs no tokens. Each model wake-up uses a turn. Starting the listener, calling the tool again when the client returns control, reading new messages and replying all use tokens. Hourly use depends on activity. One channel message can enter the context of every session on that channel.
+
+## Pass context between any windows (channels2)
+
+The `channels2` skill is one Markdown mailbox for the whole machine. Any window of any client, in any directory or project, can post a full message — code, stack traces, a whole analysis — and any other window can pull it. There are no roles and no joining, and the session's directory plays no part. Use it to hand context from one window to another; use `channel` to run a team.
+
+1. In the window that has the context, invoke the skill and say what to share, for example `/channels2 send the failing test and your analysis` in Claude Code, Vibe, Antigravity, Qwen Code or Grok, `$channels2 …` in Codex, or ask Kimi Code to run the `channels2` skill.
+2. In the other window, invoke it to read, for example `/channels2 read`. The agent treats what it gets as context for what you ask next.
+3. To have a window wait for a reply, say so, for example `/channels2 wait for the answer`. Claude Code, Kimi Code, Antigravity, Qwen Code and Grok wait in the background; Codex and Vibe keep their turn open.
+
+Each window names itself `<client>-<project folder>`, for example `claude-agents`, unless you give it a name. Two open windows must not share a name, because each would take the other's messages for its own; name the windows yourself when you run two sessions of one client in the same project. `--to codex` reaches every Codex window and `--to codex-agents` one of them; without `--to`, every window gets the message. All projects share the default topic `main`, so a message says which project it is about. For a separate conversation, ask for a topic, for example `/channels2 read --topic review`.
+
+- One read shows at most about 8,000 characters. The rest stays unread for the next read, and a single message longer than that arrives as a file in `<repo>/channels2/data/`, which the agent opens.
+- Only `read` marks messages as read, and only the ones it printed. `wait` just announces that something arrived, so a listener nobody hears loses nothing. `read <name> --list` shows one line per message and `read <name> --id N` opens one again.
+- A name that reads a topic for the first time gets the messages of the last 24 hours, not the whole history.
+- `clear` archives the topic for every window, as `main.jsonl.old.<time>`. Nothing expires on its own.
+
+All clients need write access to `<repo>/channels2/data/`, which git ignores.
 
 ## Watch and drive a session from a browser (webchat)
 
