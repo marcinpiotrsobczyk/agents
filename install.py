@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Link the channel, channels2 and webchat skills into Claude Code, Codex, Kimi Code, Vibe, Antigravity, Qwen Code and Grok configuration directories."""
+"""Link the channel, light-channel and webchat skills into Claude Code, Codex, Kimi Code, Vibe, Antigravity, Qwen Code and Grok configuration directories."""
 import argparse
 import os
 from pathlib import Path
@@ -9,7 +9,7 @@ import sys
 
 REPO = Path(__file__).resolve().parent
 # (name under ROOT/skills, directory in this repository)
-SKILLS = (("channel", "skill"), ("channels2", "channels2"), ("webchat", "webchat"))
+SKILLS = (("channel", "skill"), ("light-channel", "light-channel"), ("webchat", "webchat"))
 MARKERS = (".credentials.json", "history.jsonl")
 EXTRA_ROOTS = "CHANNEL_INSTALL_EXTRA_ROOTS"
 MATERIALIZE_ENV = "CHANNEL_INSTALL_MATERIALIZE"
@@ -57,13 +57,13 @@ def materialize(repo, dest):
         return [name for name in names if name == "__pycache__"]
 
     shutil.copytree(repo / "webchat", webchat_dst, ignore=ignore_cache, dirs_exist_ok=True)
-    channels2_dst = dest / "channels2"
-    (channels2_dst / "data").mkdir(parents=True, exist_ok=True)
+    light_channel_dst = dest / "light-channel"
+    (light_channel_dst / "data").mkdir(parents=True, exist_ok=True)
 
-    def ignore_channels2(directory, names):
+    def ignore_light_channel(directory, names):
         return [name for name in names if name in ("__pycache__", "data")]
 
-    shutil.copytree(repo / "channels2", channels2_dst, ignore=ignore_channels2, dirs_exist_ok=True)
+    shutil.copytree(repo / "light-channel", light_channel_dst, ignore=ignore_light_channel, dirs_exist_ok=True)
     return dest
 
 
@@ -155,8 +155,8 @@ def preflight(targets, sources):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Install the channel, channels2 and webchat skills at ROOT/skills/channel,"
-                    " ROOT/skills/channels2 and ROOT/skills/webchat.\n"
+        description="Install the channel, light-channel and webchat skills at ROOT/skills/channel,"
+                    " ROOT/skills/light-channel and ROOT/skills/webchat.\n"
                     "Pass --claude, --codex, --kimi, --vibe, --agy, --qwen or --grok to install only in the directories you list.\n"
                     "With none of these options, the installer uses the default profiles and any extra\n"
                     "Claude Code, Codex, Kimi Code, Vibe, Antigravity, Qwen Code or Grok directories"

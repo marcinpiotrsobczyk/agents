@@ -28,10 +28,11 @@ class Sandbox(unittest.TestCase):
         for name in ("install.py", "channel.py", "PROTOCOL.md"):
             shutil.copyfile(REPO / name, self.repo / name)
         shutil.copytree(REPO / "skill", self.repo / "skill", symlinks=True)
-        shutil.copytree(REPO / "channels2", self.repo / "channels2")
+        shutil.copytree(REPO / "light-channel", self.repo / "light-channel")
         shutil.copytree(REPO / "webchat", self.repo / "webchat")
         self.skill = self.repo / "skill"
-        self.skills = {"channel": self.skill, "channels2": self.repo / "channels2", "webchat": self.repo / "webchat"}
+        self.skills = {"channel": self.skill, "light-channel": self.repo / "light-channel",
+                       "webchat": self.repo / "webchat"}
         self.home = self.base / "home"
         self.home.mkdir()
         self.env = {key: value for key, value in os.environ.items()
@@ -263,14 +264,15 @@ class InstallTests(Sandbox):
         grok = self.profile(".grok")
         result = self.install("--materialize", store, "--grok", grok)
         self.assertIn(f"materialized: {self.repo} -> {store}", result.stdout)
-        self.skills = {"channel": store / "skill", "channels2": store / "channels2", "webchat": store / "webchat"}
+        self.skills = {"channel": store / "skill", "light-channel": store / "light-channel",
+                       "webchat": store / "webchat"}
         self.assertLinked(grok)
         self.assertEqual(len(self.created(result.stdout)), 3)
         self.assertTrue((store / "channel.py").is_file())
         self.assertTrue((store / "channels").is_dir())
-        self.assertTrue((store / "channels2" / "channels2.py").is_file())
-        self.assertTrue((store / "channels2" / "agents" / "openai.yaml").is_file())
-        markers = [store / "channels" / "keep-me.txt", store / "channels2" / "data" / "main.jsonl"]
+        self.assertTrue((store / "light-channel" / "light_channel.py").is_file())
+        self.assertTrue((store / "light-channel" / "agents" / "openai.yaml").is_file())
+        markers = [store / "channels" / "keep-me.txt", store / "light-channel" / "data" / "main.jsonl"]
         for marker in markers:
             marker.write_text("data\n")
         (self.repo / "skill" / "SKILL.md").write_text(
@@ -286,17 +288,17 @@ class InstallTests(Sandbox):
         before = self.snapshot()
         result = self.install("--dry-run", "--materialize", store, "--grok", grok)
         self.assertIn(f"would materialize: {self.repo} -> {store}", result.stdout)
-        for name, directory in (("channel", "skill"), ("channels2", "channels2"), ("webchat", "webchat")):
+        for name, directory in (("channel", "skill"), ("light-channel", "light-channel"), ("webchat", "webchat")):
             self.assertIn(f"would link (grok): {grok / 'skills' / name} -> {store / directory}", result.stdout)
         self.assertFalse(store.exists())
         self.assertEqual(self.snapshot(), before)
 
     def test_every_skill_needs_its_skill_file(self):
         root = self.profile(".claude", "history.jsonl")
-        (self.repo / "channels2" / "SKILL.md").unlink()
+        (self.repo / "light-channel" / "SKILL.md").unlink()
         result = self.install(check=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(str(self.repo / "channels2" / "SKILL.md"), result.stderr)
+        self.assertIn(str(self.repo / "light-channel" / "SKILL.md"), result.stderr)
         self.assertFalse(os.path.lexists(root / "skills"))
 
     def test_same_root_from_multiple_sources_links_each_skill_once(self):
@@ -311,7 +313,7 @@ class InstallTests(Sandbox):
         before = self.snapshot()
         result = self.install("--dry-run")
         self.assertIn(f"would link (claude): {root / 'skills' / 'channel'} -> {self.skill}", result.stdout)
-        self.assertIn(f"would link (claude): {root / 'skills' / 'channels2'} -> {self.skills['channels2']}",
+        self.assertIn(f"would link (claude): {root / 'skills' / 'light-channel'} -> {self.skills['light-channel']}",
                       result.stdout)
         self.assertIn(f"would link (claude): {root / 'skills' / 'webchat'} -> {self.skills['webchat']}", result.stdout)
         self.assertEqual(self.created(result.stdout), [])

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""channels2: one Markdown mailbox shared by every agent window on this machine."""
+"""light-channel: one Markdown mailbox shared by every agent window on this machine."""
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -12,7 +12,7 @@ import sys
 import time
 
 # One directory for all windows: no working directory takes part in choosing it.
-ROOT = Path(os.environ.get("CHANNELS2_ROOT") or (Path(__file__).resolve().parent / "data"))
+ROOT = Path(os.environ.get("LIGHT_CHANNEL_ROOT") or (Path(__file__).resolve().parent / "data"))
 TOKEN = re.compile(r"[a-zA-Z0-9_-]{1,48}")
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 # One `read` prints at most this many characters of message text, so that no client cuts its output.
@@ -292,7 +292,8 @@ def build_parsers():
 
     parsers = {}
 
-    s = argparse.ArgumentParser(prog="channels2.py send", parents=[common], description="Post a full Markdown message.")
+    s = argparse.ArgumentParser(prog="light_channel.py send", parents=[common],
+                                description="Post a full Markdown message.")
     s.add_argument("sender", type=token("sender"), help="Your window name (e.g. claude-myproject, codex-myproject)")
     s.add_argument("--to", default="*", type=recipient,
                    help="A window name, a client name for all its windows (claude reaches claude-*), or '*' (default)")
@@ -301,7 +302,7 @@ def build_parsers():
     s.set_defaults(func=cmd_send)
     parsers["send"] = s
 
-    r = argparse.ArgumentParser(prog="channels2.py read", parents=[common], description="Read unread messages as Markdown.")
+    r = argparse.ArgumentParser(prog="light_channel.py read", parents=[common], description="Read unread messages as Markdown.")
     r.add_argument("reader", type=token("reader"), help="Your window name")
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--peek", action="store_true", help="Show unread messages without marking them read")
@@ -310,14 +311,14 @@ def build_parsers():
     r.set_defaults(func=cmd_read)
     parsers["read"] = r
 
-    w = argparse.ArgumentParser(prog="channels2.py wait", parents=[common],
+    w = argparse.ArgumentParser(prog="light_channel.py wait", parents=[common],
                                 description="Wait until a message arrives for this window; `read` then shows it.")
     w.add_argument("reader", type=token("reader"), help="Your window name")
     w.add_argument("--timeout", type=int, default=0, help="Give up with an error after this many seconds (default: never)")
     w.set_defaults(func=cmd_wait)
     parsers["wait"] = w
 
-    c = argparse.ArgumentParser(prog="channels2.py clear", parents=[common],
+    c = argparse.ArgumentParser(prog="light_channel.py clear", parents=[common],
                                 description="Archive the topic for every window and start fresh.")
     c.set_defaults(func=cmd_clear)
     parsers["clear"] = c
@@ -328,7 +329,7 @@ def build_parsers():
 def main():
     parsers = build_parsers()
     if len(sys.argv) < 2 or sys.argv[1] not in parsers:
-        top = argparse.ArgumentParser(description="channels2: one Markdown mailbox shared by every agent window.")
+        top = argparse.ArgumentParser(description="light-channel: one Markdown mailbox shared by every agent window.")
         top.add_argument("command", choices=tuple(parsers))
         top.parse_args(sys.argv[1:2])
         return

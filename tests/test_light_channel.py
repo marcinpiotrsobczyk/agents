@@ -10,11 +10,11 @@ import time
 import unittest
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "channels2" / "channels2.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "light-channel" / "light_channel.py"
 INLINE_LIMIT = 8000
 
 
-class Channels2Tests(unittest.TestCase):
+class LightChannelTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -22,7 +22,7 @@ class Channels2Tests(unittest.TestCase):
         self.root = self.base / "data"
         self.ws = self.base / "project"
         self.ws.mkdir()
-        self.env = {**os.environ, "CHANNELS2_ROOT": str(self.root)}
+        self.env = {**os.environ, "LIGHT_CHANNEL_ROOT": str(self.root)}
 
     def run_cli(self, *args, stdin=None, check=True, cwd=None, script=SCRIPT, env=None):
         res = subprocess.run(
@@ -83,16 +83,16 @@ class Channels2Tests(unittest.TestCase):
 
     def test_default_mailbox_sits_next_to_the_real_script(self):
         # As installed: every client reaches the same script through its own symlink.
-        real = self.base / "install" / "channels2"
+        real = self.base / "install" / "light-channel"
         real.mkdir(parents=True)
-        shutil.copyfile(SCRIPT, real / "channels2.py")
+        shutil.copyfile(SCRIPT, real / "light_channel.py")
         links = []
         for client in ("claude", "codex"):
             skills = self.base / client / "skills"
             skills.mkdir(parents=True)
-            (skills / "channels2").symlink_to(real, target_is_directory=True)
-            links.append(skills / "channels2" / "channels2.py")
-        env = {key: value for key, value in os.environ.items() if key != "CHANNELS2_ROOT"}
+            (skills / "light-channel").symlink_to(real, target_is_directory=True)
+            links.append(skills / "light-channel" / "light_channel.py")
+        env = {key: value for key, value in os.environ.items() if key != "LIGHT_CHANNEL_ROOT"}
         elsewhere = self.base / "elsewhere"
         elsewhere.mkdir()
         self.run_cli("send", "claude-a", "through the claude link", script=links[0], env=env)
