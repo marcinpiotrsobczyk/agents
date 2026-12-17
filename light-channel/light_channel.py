@@ -3,7 +3,9 @@
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import errno
 import fcntl
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -22,6 +24,19 @@ POINTER = 300  # What the pointer to such a file costs of that limit.
 # A name that reads a topic for the first time starts this far back, not at the topic's first message.
 FRESH = timedelta(hours=24)
 LISTED = 50
+
+
+def load_clients():
+    """clients.py sits in the directory above the real script. Only `rules` and a denied write read it, so that
+    sending and reading depend on nothing but this file."""
+    path = Path(__file__).resolve().parent.parent / "clients.py"
+    spec = importlib.util.spec_from_file_location("clients", path)
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except FileNotFoundError:
+        raise SystemExit(f"Missing {path}: light_channel.py needs the clients.py of its repository.") from None
+    return module
 
 
 def token(kind):
@@ -286,6 +301,30 @@ def cmd_clear(args):
         print(f"Nothing to archive for {args.topic}.")
 
 
+def cmd_rules(args):
+    """What differs between clients: this window's default name and how its client waits and leaves its sandbox."""
+    clients = load_clients()
+    try:
+        clients.parse(args.client)
+    except argparse.ArgumentTypeError as error:
+        raise SystemExit(f"Error: {error}") from None
+    row = clients.CLIENTS[args.client]
+    project = re.sub(r"[^a-zA-Z0-9_-]", "-", Path.cwd().name)[:48 - len(args.client) - 1]
+    print(f"NAME={args.client}-{project}" if project else f"NAME={args.client}")
+    print(f"RULES for {row.name}:")
+    print("- `NAME` is this window's name when the user gave none: your client and the folder this command ran in.")
+    if row.background:
+        print(f"- To wait for a reply, run `wait <me>` in the background ({row.background}). When it ends, run"
+              " `read`, and start the next `wait` only after that `read` has returned. To stop waiting, stop that"
+              " background task.")
+    else:
+        print("- To wait for a reply, run `wait <me>` in the foreground in a long tool wait and keep the turn open."
+              " When it ends, run `read`. Nothing resumes this client once its turn has ended.")
+    if row.sandbox:
+        print("- If a sandbox denies writing to the mailbox, run `light_channel.py` calls"
+              f" {clients.outside_sandbox(args.client)}.")
+
+
 def build_parsers():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--topic", default="main", type=token("topic"), help="Topic (default: main)")
@@ -323,6 +362,12 @@ def build_parsers():
     c.set_defaults(func=cmd_clear)
     parsers["clear"] = c
 
+    u = argparse.ArgumentParser(prog="light_channel.py rules",
+                                description="Print this window's default name and how this client waits.")
+    u.add_argument("client", help="Your client's short name; an unknown one lists the valid names")
+    u.set_defaults(func=cmd_rules)
+    parsers["rules"] = u
+
     return parsers
 
 
@@ -334,7 +379,19 @@ def main():
         top.parse_args(sys.argv[1:2])
         return
     args = parsers[sys.argv[1]].parse_intermixed_args(sys.argv[2:])
-    args.func(args)
+    try:
+        args.func(args)
+    except OSError as error:
+        if error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+            raise
+        name = getattr(args, "sender", None) or getattr(args, "reader", None) or ""
+        how = "outside the sandbox"
+        try:
+            how = load_clients().outside_sandbox(name.split("-")[0])
+        except SystemExit:
+            pass        # The advice below still holds without the client table.
+        raise SystemExit(f"Error: cannot write the mailbox in {ROOT}: {error}. If a sandbox denies it, run"
+                         f" light_channel.py calls {how}.") from None
 
 
 if __name__ == "__main__":

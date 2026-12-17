@@ -1,5 +1,6 @@
 /channels/
 /light-channel/data/
+/file-channel/data/
 /logs/
 /.qwen/
 __pycache__/

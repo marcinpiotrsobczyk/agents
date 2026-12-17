@@ -81,7 +81,8 @@ class Sandbox(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name).resolve()
         self.repo = self.base / "repo"
-        shutil.copytree(WEBCHAT, self.repo / "webchat")
+        shutil.copytree(WEBCHAT, self.repo / "webchat", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copyfile(WEBCHAT.parent / "clients.py", self.repo / "clients.py")
         self.script = self.repo / "webchat" / "webchat.py"
         self.logs = self.repo / "logs"
         self.bin = self.base / "bin"
@@ -388,7 +389,18 @@ class ServerTests(Sandbox):
     def test_unsupported_and_missing_sessions(self):
         refused = self.run_script("start", "vibe", check=False)
         self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("Vibe", refused.stderr)
+        self.assertIn("webchat supports Claude Code, Codex, Kimi Code, Antigravity, Qwen Code and Grok. Vibe is not"
+                      " among them", refused.stderr)
+        self.assertFalse(self.logs.exists())
+        unknown = self.run_script("start", "gemini", check=False)
+        self.assertEqual(unknown.returncode, 2)
+        self.assertIn("Use one of: claude (Claude Code)", unknown.stderr)
+        self.assertEqual(self.run_script("wait", "vibe-1234", 0, check=False).returncode, 2)
+        (self.repo / "clients.py").rename(self.repo / "clients.away")
+        lost = self.run_script("start", "claude", check=False)
+        self.assertIn(f"Missing {self.repo / 'clients.py'}", lost.stderr)
+        self.assertNotIn("Traceback", lost.stderr)
+        (self.repo / "clients.away").rename(self.repo / "clients.py")
         missing = self.run_script("start", "claude", check=False)
         self.assertIn("CLAUDE_PID", missing.stderr)
         self.assertEqual(self.run_script("wait", "../etc", 0, check=False).returncode, 2)
@@ -465,6 +477,20 @@ print("Queued message")
         info = self.start("codex")
         self.assertEqual(info["DELIVERY"], "wait")
         self.assertIn("WAIT", info)
+        # What the skill file no longer spells out per client comes from the script, for this client.
+        printed = self.run_script("start", "codex").stdout
+        self.assertIn("then run WAIT in the foreground, keeping your turn open while it waits, outside the sandbox"
+                      " (escalated permissions) and keep exactly one listener armed", printed)
+        self.assertNotIn("in the background", printed)
+
+    def test_start_says_how_this_client_runs_the_listener(self):
+        self.claude_session()
+        printed = self.run_script("start", "claude").stdout
+        self.assertIn("then run WAIT in the background (Bash with `run_in_background: true`) and keep exactly one"
+                      " listener armed", printed)
+        self.assertNotIn("sandbox", printed)
+        skill = (WEBCHAT / "SKILL.md").read_text()
+        self.assertIn("the way the line after it says", skill)
 
 
 class KimiTests(Sandbox):
@@ -558,7 +584,8 @@ class AgyTests(Sandbox):
         self.call(info, "/api/send", "POST", {"text": "next task"})
         printed = self.run_script("wait", info["KEY"], 0).stdout
         self.assertIn("next task", printed)
-        self.assertIn("Antigravity, Qwen Code and Grok: in the background", printed)
+        self.assertIn("run exactly this command in the background (`run_command` with `WaitMsBeforeAsync: 500`),"
+                      " outside the sandbox (`BypassSandbox: true`) to keep listening", printed)
         self.run_script("stop", info["KEY"])
 
     def test_agy_compact_transcript_fallback_and_owner_exit(self):
@@ -634,7 +661,8 @@ class QwenTests(Sandbox):
         self.call(info, "/api/send", "POST", {"text": "next task"})
         printed = self.run_script("wait", info["KEY"], 0).stdout
         self.assertIn("next task", printed)
-        self.assertIn("Qwen Code and Grok: in the background", printed)
+        self.assertIn("run exactly this command in the background (Bash with `run_in_background: true`)"
+                      " to keep listening", printed)
         self.run_script("stop", info["KEY"])
         owner.kill()
         owner.wait()
@@ -732,7 +760,8 @@ class GrokTests(Sandbox):
         self.call(info, "/api/send", "POST", {"text": "next task"})
         printed = self.run_script("wait", info["KEY"], 0).stdout
         self.assertIn("next task", printed)
-        self.assertIn("Grok: in the background", printed)
+        self.assertIn("in the background (Shell or `run_terminal_command` with `block_until_ms: 0`)"
+                      " to keep listening", printed)
         self.run_script("stop", info["KEY"])
 
     def test_cli_updates_and_session_switch(self):

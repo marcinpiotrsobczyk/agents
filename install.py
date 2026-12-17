@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Link the channel, light-channel and webchat skills into Claude Code, Codex, Kimi Code, Vibe, Antigravity, Qwen Code
-and Grok configuration directories, or remove those links with --uninstall."""
+"""Link this repository's skills into the configuration directories of the clients in clients.py, or remove those
+links with --uninstall."""
 import argparse
+import importlib.util
 import os
 from pathlib import Path
 import pwd
@@ -10,12 +11,34 @@ import sys
 
 REPO = Path(__file__).resolve().parent
 # (name under ROOT/skills, directory in this repository)
-SKILLS = (("channel", "skill"), ("light-channel", "light-channel"), ("webchat", "webchat"))
-MARKERS = (".credentials.json", "history.jsonl")
+SKILLS = (("channel", "skill"), ("light-channel", "light-channel"), ("file-channel", "file-channel"),
+          ("webchat", "webchat"))
+# A skill's own data directory: --materialize creates it and never copies or replaces it.
+DATA = {"light-channel": "data", "file-channel": "data"}
 EXTRA_ROOTS = "CHANNEL_INSTALL_EXTRA_ROOTS"
 MATERIALIZE_ENV = "CHANNEL_INSTALL_MATERIALIZE"
 # Tests only: a stand-in for the home directory from the password database.
 TEST_HOME = "CHANNEL_INSTALL_TEST_HOME"
+
+
+def load_clients():
+    path = REPO / "clients.py"
+    spec = importlib.util.spec_from_file_location("clients", path)
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except FileNotFoundError:
+        sys.exit(f"Missing {path}; run install.py from the channel repository.")
+    return module
+
+
+CLIENTS = load_clients().CLIENTS
+
+
+def listed(words, last):
+    """`a, b or c`."""
+    words = list(words)
+    return f"{', '.join(words[:-1])} {last} {words[-1]}" if len(words) > 1 else words[0]
 
 
 def real_home():
@@ -31,16 +54,41 @@ def default_materialize_dir():
     return base / "agents"
 
 
+def copy_skill(source, target, data=None):
+    """Replace target with a copy of the skill at source. `data` names the skill's data directory, which is
+    created when missing and otherwise left as it is."""
+    if target.is_dir():
+        for entry in target.iterdir():
+            if entry.name == data:
+                continue
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
+
+    def ignore(directory, names):
+        top = Path(directory) == source
+        return [name for name in names if name == "__pycache__" or (top and name == data)]
+
+    shutil.copytree(source, target, ignore=ignore, dirs_exist_ok=True)
+    if data:
+        (target / data).mkdir(exist_ok=True)
+
+
 def materialize(repo, dest):
-    """Copy the installed tree to dest; keep an existing channels/ directory. Return dest."""
+    """Copy the installed tree to dest; keep an existing channels/ directory and each skill's data. Return dest."""
     repo = repo.resolve()
     dest = dest.resolve()
     if dest == repo:
         return dest
     dest.mkdir(parents=True, exist_ok=True)
-    for name in ("channel.py", "PROTOCOL.md"):
+    for name in ("channel.py", "PROTOCOL.md", "clients.py"):
         shutil.copy2(repo / name, dest / name)
     (dest / "channels").mkdir(exist_ok=True)
+    for name, directory in SKILLS:
+        if directory != "skill":
+            copy_skill(repo / directory, dest / directory, DATA.get(name))
+    # skill/ holds links to the two files above, not copies.
     skill_src, skill_dst = repo / "skill", dest / "skill"
     skill_dst.mkdir(exist_ok=True)
     shutil.copy2(skill_src / "SKILL.md", skill_dst / "SKILL.md")
@@ -50,21 +98,6 @@ def materialize(repo, dest):
         link = skill_dst / name
         link.unlink(missing_ok=True)
         link.symlink_to(f"../{name}")
-    webchat_dst = dest / "webchat"
-    if webchat_dst.exists():
-        shutil.rmtree(webchat_dst)
-
-    def ignore_cache(directory, names):
-        return [name for name in names if name == "__pycache__"]
-
-    shutil.copytree(repo / "webchat", webchat_dst, ignore=ignore_cache, dirs_exist_ok=True)
-    light_channel_dst = dest / "light-channel"
-    (light_channel_dst / "data").mkdir(parents=True, exist_ok=True)
-
-    def ignore_light_channel(directory, names):
-        return [name for name in names if name in ("__pycache__", "data")]
-
-    shutil.copytree(repo / "light-channel", light_channel_dst, ignore=ignore_light_channel, dirs_exist_ok=True)
     return dest
 
 
@@ -88,35 +121,21 @@ def env_root(name):
 
 
 def roots(args):
-    if args.claude or args.codex or args.kimi or args.vibe or args.agy or args.qwen or args.grok:
-        return ([("claude", root) for root in args.claude] + [("codex", root) for root in args.codex]
-                + [("kimi", root) for root in args.kimi] + [("vibe", root) for root in args.vibe]
-                + [("agy", root) for root in args.agy] + [("qwen", root) for root in args.qwen]
-                + [("grok", root) for root in args.grok])
+    named = [(key, root) for key in CLIENTS for root in getattr(args, key)]
+    if named:
+        return named
     home = real_home()
-    found = [("claude", root) for root in [env_root("CLAUDE_CONFIG_DIR")] if root]
-    default_claude = home / ".claude"
-    if any((default_claude / marker).is_file() for marker in MARKERS):
-        found.append(("claude", default_claude))
-    codex = env_root("CODEX_HOME")
-    if codex or (home / ".codex").is_dir():
-        found.append(("codex", codex or home / ".codex"))
-    kimi = env_root("KIMI_CODE_HOME")
-    if kimi or (home / ".kimi-code").is_dir():
-        found.append(("kimi", kimi or home / ".kimi-code"))
-    vibe = env_root("VIBE_HOME")
-    if vibe or (home / ".vibe").is_dir():
-        found.append(("vibe", vibe or home / ".vibe"))
-    agy_gemini = env_root("ANTIGRAVITY_GEMINI_DIR")
-    agy = agy_gemini / "config" if agy_gemini else home / ".gemini" / "config"
-    if agy_gemini or agy.is_dir():
-        found.append(("agy", agy))
-    qwen = env_root("QWEN_CONFIG_DIR")
-    if qwen or (home / ".qwen").is_dir():
-        found.append(("qwen", qwen or home / ".qwen"))
-    grok = env_root("GROK_HOME")
-    if grok or (home / ".grok").is_dir():
-        found.append(("grok", grok or home / ".grok"))
+    found = []
+    for key, row in CLIENTS.items():
+        given = env_root(row.home_env)
+        default = home / row.home_dir / row.home_sub
+        if given:
+            found.append((key, given / row.home_sub))
+        if row.markers:
+            if any((default / marker).is_file() for marker in row.markers):
+                found.append((key, default))
+        elif not given and default.is_dir():
+            found.append((key, default))
     found += [("extra", Path(value)) for value in os.environ.get(EXTRA_ROOTS, "").split(os.pathsep) if value]
     return found
 
@@ -194,18 +213,19 @@ def uninstall(args):
         where = ", ".join(str(Path(os.path.abspath(root)) / "skills") for _, root in targets)
         print(f"Nothing to uninstall: no link to these skills in {where or 'any configuration directory'}.")
     if store != REPO and store.is_dir():
-        print(f"left in place: {store}, the --materialize copy with its channels and mailbox; delete it yourself")
+        print(f"left in place: {store}, the --materialize copy with its channels, mailbox and tasks; delete it yourself")
 
 
 def main():
+    skills = [name for name, _ in SKILLS]
+    options = listed((f"--{key}" for key in CLIENTS), "or")
+    names = listed((row.name for row in CLIENTS.values()), "or")
     parser = argparse.ArgumentParser(
-        description="Install the channel, light-channel and webchat skills at ROOT/skills/channel,"
-                    " ROOT/skills/light-channel and ROOT/skills/webchat, or remove them with --uninstall.\n"
-                    "Pass --claude, --codex, --kimi, --vibe, --agy, --qwen or --grok to work only in the directories"
-                    " you list.\n"
+        description=f"Install the {listed(skills, 'and')} skills at"
+                    f" {listed((f'ROOT/skills/{name}' for name in skills), 'and')}, or remove them with --uninstall.\n"
+                    f"Pass {options} to work only in the directories you list.\n"
                     "With none of these options, the installer uses the default profiles and any extra\n"
-                    "Claude Code, Codex, Kimi Code, Vibe, Antigravity, Qwen Code or Grok directories"
-                    f" in {EXTRA_ROOTS} (separated by {os.pathsep!r}).",
+                    f"{names} directories in {EXTRA_ROOTS} (separated by {os.pathsep!r}).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=("Examples\n"
                 "  ./install.py --claude /profiles/claude --codex /profiles/codex --agy /profiles/gemini/config\n"
@@ -227,20 +247,9 @@ def main():
         help="copy skill files to DIR (default: $XDG_DATA_HOME/agents or ~/.local/share/agents, "
              f"or ${MATERIALIZE_ENV} when set) and link clients there; survives removing the clone",
     )
-    parser.add_argument("--claude", metavar="ROOT", action="append", default=[],
-                        help="a Claude Code configuration directory; repeatable")
-    parser.add_argument("--codex", metavar="ROOT", action="append", default=[],
-                        help="a Codex home directory; repeatable")
-    parser.add_argument("--kimi", metavar="ROOT", action="append", default=[],
-                        help="a Kimi Code home directory; repeatable")
-    parser.add_argument("--vibe", metavar="ROOT", action="append", default=[],
-                        help="a Mistral Vibe home directory; repeatable")
-    parser.add_argument("--agy", metavar="ROOT", action="append", default=[],
-                        help="an Antigravity configuration directory; repeatable")
-    parser.add_argument("--qwen", metavar="ROOT", action="append", default=[],
-                        help="a Qwen Code configuration directory; repeatable")
-    parser.add_argument("--grok", metavar="ROOT", action="append", default=[],
-                        help="a Grok home directory; repeatable")
+    for key, row in CLIENTS.items():
+        parser.add_argument(f"--{key}", metavar="ROOT", action="append", default=[],
+                            help=f"{row.root_help}; repeatable")
     args = parser.parse_args()
     if args.uninstall:
         uninstall(args)
@@ -250,19 +259,18 @@ def main():
             sys.exit(f"Missing {source / 'SKILL.md'}; run install.py from the channel repository.")
     if args.dry_run and args.materialize is not None:
         dest = default_materialize_dir() if args.materialize == "" else Path(args.materialize)
-        skills = skills_in(dest)
+        sources = skills_in(dest)
         print(f"would materialize: {REPO} -> {dest}")
     else:
-        skills = skill_sources(REPO, args.materialize)
+        sources = skill_sources(REPO, args.materialize)
         if args.materialize is not None:
-            dest = skills[0][1].parent
+            dest = sources[0][1].parent
             print(f"materialized: {REPO} -> {dest}")
     targets = roots(args)
     if not targets:
-        sys.exit("Found no Claude Code, Codex, Kimi Code, Vibe, Antigravity, Qwen Code or Grok configuration directory;"
-                 " name one with --claude ROOT, --codex ROOT, --kimi ROOT, --vibe ROOT, --agy ROOT, --qwen ROOT"
-                 " or --grok ROOT.")
-    create, present, conflicts = preflight(targets, skills)
+        sys.exit(f"Found no {names} configuration directory;"
+                 f" name one with {listed((f'--{key} ROOT' for key in CLIENTS), 'or')}.")
+    create, present, conflicts = preflight(targets, sources)
     for client, link in present:
         print(f"already linked ({client}): {link}")
     for client, path, reason in conflicts:

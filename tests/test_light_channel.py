@@ -86,6 +86,7 @@ class LightChannelTests(unittest.TestCase):
         real = self.base / "install" / "light-channel"
         real.mkdir(parents=True)
         shutil.copyfile(SCRIPT, real / "light_channel.py")
+        shutil.copyfile(SCRIPT.parents[1] / "clients.py", self.base / "install" / "clients.py")
         links = []
         for client in ("claude", "codex"):
             skills = self.base / client / "skills"
@@ -101,6 +102,57 @@ class LightChannelTests(unittest.TestCase):
         self.assertTrue((real / "data" / "main.jsonl").is_file())
         self.assertFalse((self.ws / "data").exists())
         self.assertFalse((elsewhere / "data").exists())
+        # The client table is found the same way, and only `rules` needs it.
+        self.assertIn("RULES for Codex:", self.out("rules", "codex", script=links[1], env=env))
+        (self.base / "install" / "clients.py").unlink()
+        missing = self.run_cli("rules", "codex", script=links[1], env=env, check=False)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn(f"Missing {self.base / 'install' / 'clients.py'}", missing.stderr)
+        self.assertNotIn("Traceback", missing.stderr)
+        self.run_cli("send", "claude-a", "no table needed", script=links[0], env=env)
+        self.assertIn("no table needed", self.out("read", "codex-b", script=links[1], env=env))
+
+    def test_rules_name_the_window_and_say_how_this_client_waits(self):
+        expected = {
+            "claude": ("RULES for Claude Code:", "in the background (Bash with `run_in_background: true`)"),
+            "kimi": ("RULES for Kimi Code:", "in the background (Bash with `run_in_background: true`)"),
+            "qwen": ("RULES for Qwen Code:", "in the background (Bash with `run_in_background: true`)"),
+            "grok": ("RULES for Grok:", "`run_terminal_command` with `block_until_ms: 0`"),
+            "agy": ("RULES for Antigravity:", "`run_command` with `WaitMsBeforeAsync: 500`",
+                    "outside the sandbox (`BypassSandbox: true`)"),
+            "codex": ("RULES for Codex:", "in the foreground", "outside the sandbox (escalated permissions)"),
+            "vibe": ("RULES for Vibe:", "in the foreground"),
+        }
+        for client, phrases in expected.items():
+            text = self.out("rules", client)
+            self.assertEqual(text.splitlines()[0], f"NAME={client}-project")
+            for phrase in phrases:
+                self.assertIn(phrase, text, client)
+            self.assertEqual("sandbox" in text, client in ("agy", "codex"), client)
+            self.assertEqual("in the background" in text, client not in ("codex", "vibe"), client)
+        self.assertFalse(self.root.exists())
+        odd = self.base / "my project (v2)"
+        odd.mkdir()
+        self.assertEqual(self.out("rules", "claude", cwd=odd).splitlines()[0], "NAME=claude-my-project--v2-")
+        unknown = self.run_cli("rules", "gemini", check=False)
+        self.assertNotEqual(unknown.returncode, 0)
+        self.assertIn("Use one of: claude (Claude Code), codex (Codex)", unknown.stderr)
+        skill = (SCRIPT.parent / "SKILL.md").read_text()
+        self.assertIn("light_channel.py rules <client>", skill)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    def test_denied_write_names_the_way_out_of_the_sandbox(self):
+        self.run_cli("send", "claude-a", "hello")
+        self.root.chmod(0o555)
+        self.addCleanup(self.root.chmod, 0o755)
+        for name, advice in (("agy-b", "outside the sandbox (`BypassSandbox: true`)."),
+                             ("codex-b", "outside the sandbox (escalated permissions)."),
+                             ("kimi-b", "outside the sandbox."), ("reviewer", "outside the sandbox.")):
+            denied = self.run_cli("read", name, check=False)
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertIn(f"cannot write the mailbox in {self.root}", denied.stderr)
+            self.assertIn(f"run light_channel.py calls {advice}", denied.stderr)
+            self.assertNotIn("Traceback", denied.stderr)
 
     def test_recipients_topics_and_unknown_names(self):
         self.run_cli("send", "agy-a", "--to", "codex-a", "Only for codex-a")

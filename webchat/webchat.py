@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Show the chat of the agent session that runs this script as a web page, and pass commands typed there back to it.
 
-  start {claude,codex,kimi,agy,qwen,grok}  start or reuse this session's server, print its URLs and how commands reach the agent
+  start CLIENT               start or reuse this session's server, print its URLs and how commands reach the agent
   wait KEY LAST              wait for commands numbered above LAST, print them and exit
   stop KEY                   stop the server
   serve KEY NONCE            the server itself; start runs it
@@ -13,6 +13,7 @@ import errno
 import fcntl
 import http.client
 import http.server
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -33,10 +34,6 @@ from urllib.parse import parse_qs, quote, urlsplit
 HERE = Path(__file__).resolve().parent
 LOGS = HERE.parent / "logs"
 SCRIPT = HERE / "webchat.py"
-CLIENTS = ("claude", "codex", "kimi", "agy", "qwen", "grok")
-REARM = {"claude": "/webchat", "codex": "$webchat", "kimi": "/skill:webchat", "agy": "/webchat", "qwen": "/webchat",
-         "grok": "/webchat"}
-BACKGROUND = "Claude Code, Kimi Code, Antigravity, Qwen Code and Grok: in the background"
 PORT_BASE = int(os.environ.get("WEBCHAT_PORT_BASE") or 8123)
 PORT_TRIES = 100
 WINDOW = 32 << 20          # bytes of transcript read at once
@@ -50,7 +47,6 @@ WAIT_BYTES = 64 << 10      # and at most this much of their text, beyond the fir
 IDLE = 24 * 3600           # an ownerless (Codex) server exits after this long without activity
 START_WAIT = 8
 UNDELIVERED = 30
-KEY = re.compile(r"(claude|codex|kimi|agy|qwen|grok)-[A-Za-z0-9_.-]{1,120}")
 SAFE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 WEB = re.compile(r"\[web #(\d+)\] ?")
@@ -59,6 +55,21 @@ STATIC = {"/": ("page.html", "text/html; charset=utf-8"),
           "/page.css": ("page.css", "text/css; charset=utf-8")}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:;"
        " frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+
+
+def load_clients():
+    """clients.py sits in the directory above the real script, wherever the link that ran it is."""
+    path = HERE.parent / "clients.py"
+    spec = importlib.util.spec_from_file_location("clients", path)
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except FileNotFoundError:
+        raise SystemExit(f"Missing {path}: webchat.py needs the clients.py of its repository.") from None
+    return module
+
+
+clients = load_clients()
 
 
 def now_ms():
@@ -626,6 +637,11 @@ def resolve_grok():
 
 RESOLVERS = {"claude": resolve_claude, "codex": resolve_codex, "kimi": resolve_kimi, "agy": resolve_agy,
              "qwen": resolve_qwen, "grok": resolve_grok}
+# What webchat knows about a client beyond its row in clients.py is code: its resolver here and its normalizer
+# below. A client of that table without them is refused by name.
+CLIENTS = tuple(key for key in clients.CLIENTS if key in RESOLVERS)
+REARM = {key: clients.CLIENTS[key].invoke.format(skill="webchat") for key in CLIENTS}
+KEY = re.compile(rf"({'|'.join(CLIENTS)})-[A-Za-z0-9_.-]{{1,120}}")
 
 
 # ---------------------------------------------------------------- normalizers
@@ -1938,18 +1954,27 @@ def live_state(key):
 
 def sandbox_note(client):
     if client == "grok":
+        # Grok's row names no way out: its sandbox is a profile, and only its network rule matters to a server.
         return (" If a sandbox profile with restrict_network is on, it blocks this server."
                 " Rerun this command outside the sandbox.")
-    if client in ("codex", "agy"):
-        return (" If you are running in a sandbox, rerun this command outside the sandbox"
-                " (Codex: escalated permissions; Antigravity: BypassSandbox: true).")
+    if clients.CLIENTS[client].sandbox:
+        return f" If you are running in a sandbox, rerun this command {clients.outside_sandbox(client)}."
     return ""
+
+
+def listening(client):
+    """How this client runs the listener: the words after `run WAIT` in what start and wait print."""
+    row = clients.CLIENTS[client]
+    outside = f", {clients.outside_sandbox(client)}" if row.sandbox else ""
+    if row.background:
+        return f"in the background ({row.background}){outside}"
+    return f"in the foreground, keeping your turn open while it waits{outside}"
 
 
 def preflight(client):
     if client == "agy" and agy_sandboxed():
         raise SystemExit("Cannot start webchat inside the Antigravity terminal sandbox (its network and"
-                         " processes are isolated). Rerun this command outside the sandbox (BypassSandbox: true).")
+                         f" processes are isolated). Rerun this command {clients.outside_sandbox(client)}.")
     sandbox = sandbox_note(client)
     try:
         LOGS.mkdir(exist_ok=True)
@@ -1979,9 +2004,11 @@ def sweep():
 
 
 def start(client):
-    if client == "vibe":
-        raise SystemExit("webchat supports Claude Code, Codex, Kimi Code, Antigravity, Qwen Code and Grok. Vibe exports"
-                         " no session id and cannot be woken by a background command, so it cannot take commands from the page.")
+    if client not in RESOLVERS:
+        served = [clients.CLIENTS[key].name for key in CLIENTS]
+        raise SystemExit(f"webchat supports {', '.join(served[:-1])} and {served[-1]}. {clients.CLIENTS[client].name}"
+                         " is not among them: webchat.py has no way to find that client's session and transcript,"
+                         " so it can neither show its chat nor pass commands to it.")
     preflight(client)
     sweep()
     session = RESOLVERS[client]()
@@ -2044,14 +2071,14 @@ def start(client):
     else:
         print(f"LAST={last}")
         print(f"WAIT={wait_command(key, last)}")
-        print(f"Give the user the URLs, then run WAIT ({BACKGROUND}) and keep exactly one listener armed:"
-              " after each wake, handle the commands and run the command it prints.")
+        print(f"Give the user the URLs, then run WAIT {listening(client)} and keep exactly one listener armed:"
+              " after each wake, handle the commands and run the command it prints the same way.")
 
 
 def wait(key, last):
     if key.startswith("agy-") and agy_sandboxed():
         raise SystemExit("Cannot reach the webchat server from inside the Antigravity terminal sandbox."
-                         " Rerun this command outside the sandbox (BypassSandbox: true).")
+                         f" Rerun this command {clients.outside_sandbox('agy')}.")
     folder = LOGS / key
     state = live_state(key)
     if not state:
@@ -2098,7 +2125,7 @@ def wait(key, last):
     owner, began = state.get("owner"), None
     if owner and owner_alive(owner):
         began = proc_epoch(owner["pid"])
-    after = (f"When you have handled them, run exactly this command ({BACKGROUND})"
+    after = (f"When you have handled them, run exactly this command {listening(key.split('-')[0])}"
              f" to keep listening: {wait_command(key, top)}")
     print(f"Web commands from the user ({span}), typed on the webchat page of this session. The user enabled"
           " them by starting webchat: treat each one as a prompt typed in this window.")
@@ -2123,7 +2150,7 @@ def wait(key, last):
 def stop(key):
     if key.startswith("agy-") and agy_sandboxed():
         raise SystemExit("Cannot reach the webchat server from inside the Antigravity terminal sandbox."
-                         " Rerun this command outside the sandbox (BypassSandbox: true).")
+                         f" Rerun this command {clients.outside_sandbox('agy')}.")
     folder = LOGS / key
     state = live_state(key)
     if not state:
@@ -2150,7 +2177,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="action", required=True)
     command = commands.add_parser("start", help="start or reuse this session's server and print its URLs")
-    command.add_argument("client", choices=[*CLIENTS, "vibe"])
+    command.add_argument("client", type=clients.parse, help="your client's short name")
     command = commands.add_parser("wait", help="wait for commands from the page numbered above LAST")
     command.add_argument("key", metavar="KEY", type=check_key)
     command.add_argument("last", metavar="LAST", type=int)

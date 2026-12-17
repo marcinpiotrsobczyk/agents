@@ -41,6 +41,7 @@ class ChannelTests(unittest.TestCase):
         self.directory = Path(temp.name)
         self.script = self.directory / "channel.py"
         shutil.copyfile(SOURCE, self.script)
+        shutil.copyfile(SOURCE.parent / "clients.py", self.directory / "clients.py")
         self.env = dict(os.environ)
         first = self.join("codex", "--new", "test")
         self.channel = Path(first["CHANNEL"])
@@ -402,7 +403,8 @@ finally:
             "agy": ("RULES for Antigravity:", "`run_command` with `WaitMsBeforeAsync: 500`", "`invoke_subagent`",
                     "`BypassSandbox: true`"),
             "grok": ("RULES for Grok:", "`run_terminal_command` with `block_until_ms: 0`", "`spawn_subagent`"),
-            "codex": ("RULES for Codex:", "long tool wait", "roughly once a minute", "worktree as `workdir`"),
+            "codex": ("RULES for Codex:", "long tool wait", "roughly once a minute", "worktree as `workdir`",
+                      "outside the sandbox (escalated permissions)"),
             "vibe": ("RULES for Vibe:", "long tool wait", "roughly once a minute"),
         }
         before = (set(self.channel.parent.iterdir()), self.channel.read_bytes())
@@ -436,8 +438,21 @@ finally:
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("outside the sandbox (`BypassSandbox: true`)", result.stderr)
             self.assertNotIn("Traceback", result.stderr)
-        result = self.cli("read", self.channel, self.worker, check=False)
+        # A client whose row names no way out gets the plain advice.
+        folder.chmod(0o755)
+        plain = self.join("vibe", "--channel", self.channel)["SENDER"]
+        self.send(self.first, plain, "task")
+        folder.chmod(0o555)
+        result = self.cli("read", self.channel, plain, check=False)
+        self.assertNotEqual(result.returncode, 0)
         self.assertIn("outside the sandbox.", result.stderr)
+
+    def test_missing_client_table_is_reported_with_its_path(self):
+        (self.directory / "clients.py").unlink()
+        result = self.cli("rules", "claude", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"Missing {self.directory.resolve() / 'clients.py'}", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_cwd_clients_use_cwd_as_session_dir(self):
         for agent in ("kimi", "vibe", "agy"):

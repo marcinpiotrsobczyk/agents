@@ -25,14 +25,16 @@ class Sandbox(unittest.TestCase):
         self.base = Path(temp.name).resolve()
         self.repo = self.base / "repo"
         self.repo.mkdir()
-        for name in ("install.py", "channel.py", "PROTOCOL.md"):
+        for name in ("install.py", "channel.py", "PROTOCOL.md", "clients.py"):
             shutil.copyfile(REPO / name, self.repo / name)
         shutil.copytree(REPO / "skill", self.repo / "skill", symlinks=True)
-        shutil.copytree(REPO / "light-channel", self.repo / "light-channel")
-        shutil.copytree(REPO / "webchat", self.repo / "webchat")
+        # Never the live data of this checkout: the mailbox and the tasks stay where they are.
+        own = shutil.ignore_patterns("data", "__pycache__")
+        for name in ("light-channel", "file-channel", "webchat"):
+            shutil.copytree(REPO / name, self.repo / name, ignore=own)
         self.skill = self.repo / "skill"
         self.skills = {"channel": self.skill, "light-channel": self.repo / "light-channel",
-                       "webchat": self.repo / "webchat"}
+                       "file-channel": self.repo / "file-channel", "webchat": self.repo / "webchat"}
         self.home = self.base / "home"
         self.home.mkdir()
         self.env = {key: value for key, value in os.environ.items()
@@ -102,7 +104,7 @@ class InstallTests(Sandbox):
             self.assertLinked(root)
         for root in (other, deepest, project, project_agy, project_qwen, project_grok, too_deep):
             self.assertFalse(os.path.lexists(root / "skills"))
-        self.assertEqual(len(self.created(result.stdout)), 21)
+        self.assertEqual(len(self.created(result.stdout)), 28)
 
     def test_bare_gemini_directory_without_config_is_ignored(self):
         gemini = self.profile(".gemini")
@@ -111,7 +113,7 @@ class InstallTests(Sandbox):
         self.assertLinked(codex)
         self.assertFalse(os.path.lexists(gemini / "skills"))
         self.assertFalse(os.path.lexists(gemini / "config"))
-        self.assertEqual(len(self.created(result.stdout)), 3)
+        self.assertEqual(len(self.created(result.stdout)), 4)
 
     def test_extra_roots_support_multiple_paths_and_spaces_without_markers(self):
         main = self.profile(".claude", "history.jsonl")
@@ -121,7 +123,7 @@ class InstallTests(Sandbox):
         result = self.install()
         for root in (main, extra, other):
             self.assertLinked(root)
-        self.assertEqual(len(self.created(result.stdout)), 9)
+        self.assertEqual(len(self.created(result.stdout)), 12)
         self.assertFalse(os.path.lexists(self.base / "skills"))
 
     def test_missing_extra_root_prevents_all_writes(self):
@@ -188,7 +190,7 @@ class InstallTests(Sandbox):
                 clean = self.profile(f"clean{option}")
                 result = self.install(option, clean)
                 self.assertLinked(clean)
-                self.assertEqual(len(self.created(result.stdout)), 3)
+                self.assertEqual(len(self.created(result.stdout)), 4)
         for root in (marked, default_codex, default_kimi, default_vibe, default_agy, default_qwen, default_grok,
                      configured, configured_agy, extra):
             self.assertFalse(os.path.lexists(root / "skills"))
@@ -265,22 +267,40 @@ class InstallTests(Sandbox):
         result = self.install("--materialize", store, "--grok", grok)
         self.assertIn(f"materialized: {self.repo} -> {store}", result.stdout)
         self.skills = {"channel": store / "skill", "light-channel": store / "light-channel",
-                       "webchat": store / "webchat"}
+                       "file-channel": store / "file-channel", "webchat": store / "webchat"}
         self.assertLinked(grok)
-        self.assertEqual(len(self.created(result.stdout)), 3)
+        self.assertEqual(len(self.created(result.stdout)), 4)
         self.assertTrue((store / "channel.py").is_file())
+        self.assertTrue((store / "clients.py").is_file())
         self.assertTrue((store / "channels").is_dir())
         self.assertTrue((store / "light-channel" / "light_channel.py").is_file())
         self.assertTrue((store / "light-channel" / "agents" / "openai.yaml").is_file())
-        markers = [store / "channels" / "keep-me.txt", store / "light-channel" / "data" / "main.jsonl"]
+        self.assertTrue((store / "file-channel" / "file_channel.py").is_file())
+        self.assertTrue((store / "file-channel" / "data").is_dir())
+        markers = [store / "channels" / "keep-me.txt", store / "light-channel" / "data" / "main.jsonl",
+                   store / "file-channel" / "data" / "main" / "log.jsonl"]
         for marker in markers:
+            marker.parent.mkdir(parents=True, exist_ok=True)
             marker.write_text("data\n")
+        stale = store / "file-channel" / "dropped.py"
+        stale.write_text("a file an earlier version shipped\n")
         (self.repo / "skill" / "SKILL.md").write_text(
             (self.repo / "skill" / "SKILL.md").read_text() + "\n")
+        # The clone's own data never travels: the copy keeps what its sessions wrote.
+        (self.repo / "file-channel" / "data" / "main").mkdir(parents=True)
+        (self.repo / "file-channel" / "data" / "main" / "log.jsonl").write_text("from the clone\n")
         result = self.install("--materialize", store, "--grok", grok)
         self.assertIn("already linked (grok)", result.stdout)
         for marker in markers:
             self.assertEqual(marker.read_text(), "data\n")
+        self.assertFalse(stale.exists())
+        # Every script of the copy finds the client table there, through the client's link.
+        for script, args in ((grok / "skills" / "channel" / "channel.py", ("rules", "grok")),
+                             (grok / "skills" / "light-channel" / "light_channel.py", ("rules", "grok")),
+                             (grok / "skills" / "file-channel" / "file_channel.py", ("tasks",))):
+            ran = subprocess.run([sys.executable, script, *args], cwd=self.base, env=self.env,
+                                 capture_output=True, text=True, timeout=10)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
 
     def test_materialize_dry_run_lists_every_skill_and_writes_nothing(self):
         store = self.base / "share" / "agents"
@@ -288,7 +308,8 @@ class InstallTests(Sandbox):
         before = self.snapshot()
         result = self.install("--dry-run", "--materialize", store, "--grok", grok)
         self.assertIn(f"would materialize: {self.repo} -> {store}", result.stdout)
-        for name, directory in (("channel", "skill"), ("light-channel", "light-channel"), ("webchat", "webchat")):
+        for name, directory in (("channel", "skill"), ("light-channel", "light-channel"),
+                                ("file-channel", "file-channel"), ("webchat", "webchat")):
             self.assertIn(f"would link (grok): {grok / 'skills' / name} -> {store / directory}", result.stdout)
         self.assertFalse(store.exists())
         self.assertEqual(self.snapshot(), before)
@@ -305,7 +326,7 @@ class InstallTests(Sandbox):
         root = self.profile(".claude", "history.jsonl")
         self.env["CLAUDE_CONFIG_DIR"] = str(root)
         self.env["CHANNEL_INSTALL_EXTRA_ROOTS"] = os.pathsep.join((str(root), str(root)))
-        self.assertEqual(len(self.created(self.install().stdout)), 3)
+        self.assertEqual(len(self.created(self.install().stdout)), 4)
         self.assertLinked(root)
 
     def test_dry_run_lists_plan_and_writes_nothing(self):
@@ -346,7 +367,7 @@ class UninstallTests(Sandbox):
         empty = self.snapshot()
         self.install()
         result = self.install("--uninstall")
-        self.assertEqual(len(self.removed(result.stdout)), 9)
+        self.assertEqual(len(self.removed(result.stdout)), 12)
         self.assertIn(f"unlinked (claude): {claude / 'skills' / 'light-channel'}", result.stdout)
         for root in (claude, codex):
             self.assertEqual(list((root / "skills").iterdir()), [])
@@ -366,7 +387,7 @@ class UninstallTests(Sandbox):
         self.install()
         self.install("--claude", first, "--codex", second)
         result = self.install("--uninstall", "--codex", second)
-        self.assertEqual(len(self.removed(result.stdout)), 3)
+        self.assertEqual(len(self.removed(result.stdout)), 4)
         self.assertEqual(self.links(second), [])
         self.assertLinked(first)
         self.assertLinked(marked)
@@ -402,7 +423,7 @@ class UninstallTests(Sandbox):
         self.assertFalse(stale.exists())
         result = self.install("--uninstall")
         self.assertIn(f"unlinked (claude): {stale}", result.stdout)
-        self.assertEqual(len(self.removed(result.stdout)), 4)
+        self.assertEqual(len(self.removed(result.stdout)), 5)
         self.assertFalse(os.path.lexists(stale))
 
     def test_uninstall_dry_run_lists_the_links_and_writes_nothing(self):
@@ -427,11 +448,11 @@ class UninstallTests(Sandbox):
                     where = ()
                     self.env["CHANNEL_INSTALL_MATERIALIZE"] = str(store)
                 self.install("--materialize", store, "--grok", grok)
-                self.assertEqual(len(self.links(grok)), 3)
+                self.assertEqual(len(self.links(grok)), 4)
                 marker = store / "light-channel" / "data" / "main.jsonl"
                 marker.write_text("data\n")
                 result = self.install("--uninstall", *where, "--grok", grok)
-                self.assertEqual(len(self.removed(result.stdout)), 3)
+                self.assertEqual(len(self.removed(result.stdout)), 4)
                 self.assertEqual(self.links(grok), [])
                 self.assertIn(f"left in place: {store}", result.stdout)
                 self.assertEqual(marker.read_text(), "data\n")
@@ -442,7 +463,7 @@ class UninstallTests(Sandbox):
         store = self.base / "share" / "agents"
         self.install()
         result = self.install("--uninstall", "--materialize", store)
-        self.assertEqual(len(self.removed(result.stdout)), 3)
+        self.assertEqual(len(self.removed(result.stdout)), 4)
         self.assertFalse(store.exists())
         self.assertNotIn("left in place", result.stdout)
         self.assertEqual(self.links(root), [])

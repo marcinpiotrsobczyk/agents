@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 import argparse
-from collections import deque, namedtuple
+from collections import deque
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import errno
 import fcntl
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -40,28 +41,28 @@ FOREGROUND = (
     "- The channel file does not by itself resume a turn the client has ended.\n"
     "- To stop listening, run no further `wait`."
 )
-BASH = "Bash with `run_in_background: true`"
-# Everything the channel knows about a client is its row here; PROTOCOL.md names no client.
-#   waiting    how the client keeps `wait` running and stops it
-#   subagents  what its mechanism for starting subagents is called
-#   pid_var    the variable holding the client's process ID, when its shell does not stay in the session directory
-#   sandbox    how it runs a command outside its sandbox
-#   more       further rules of its own
-Client = namedtuple("Client", "name waiting subagents pid_var sandbox more", defaults=(None, None, None, ()))
-CLIENTS = {
-    "claude": Client("Claude Code", BACKGROUND.format(how=BASH), "`Agent`", "CLAUDE_PID"),
-    "codex": Client("Codex", FOREGROUND, "the tool for starting subagents", more=(
-        "In an assigned worktree, run project commands with the worktree as `workdir`, and the original"
-        " `<AGENTS>/channel.py` from the session directory as always.",)),
-    "kimi": Client("Kimi Code", BACKGROUND.format(how=BASH)),
-    "vibe": Client("Vibe", FOREGROUND),
-    "agy": Client("Antigravity", BACKGROUND.format(how="`run_command` with `WaitMsBeforeAsync: 500`"),
-                  "`invoke_subagent`", sandbox="`BypassSandbox: true`"),
-    "qwen": Client("Qwen Code", BACKGROUND.format(how=BASH), pid_var="QWEN_PID"),
-    # Grok's shell can run each command in a different directory; grok_session_dir() reads its session registry.
-    "grok": Client("Grok", BACKGROUND.format(how="Shell or `run_terminal_command` with `block_until_ms: 0`"),
-                   "`spawn_subagent` or the Task tool"),
+# What differs between clients is their row in clients.py; PROTOCOL.md names no client. These rules are the
+# channel's own, on top of that row.
+MORE = {
+    "codex": ("In an assigned worktree, run project commands with the worktree as `workdir`, and the original"
+              " `<AGENTS>/channel.py` from the session directory as always.",),
 }
+
+
+def load_clients():
+    """clients.py sits next to the real channel.py, wherever the link that ran it is."""
+    path = Path(__file__).resolve().parent / "clients.py"
+    spec = importlib.util.spec_from_file_location("clients", path)
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except FileNotFoundError:
+        raise SystemExit(f"Missing {path}: channel.py needs the clients.py of its repository.") from None
+    return module
+
+
+clients = load_clients()
+CLIENTS = clients.CLIENTS
 SENDER = re.compile(rf"({'|'.join(CLIENTS)})-[0-9a-f]{{12}}")
 MISSING = "Channel is missing or archived. Stop listening and report this to the user."
 # A channel file is named <topic>-<12 hex>.txt; shared files are named <channel stem>.<name>.
@@ -79,22 +80,15 @@ def token(value):
     return value
 
 
-def client(value):
-    if value not in CLIENTS:
-        raise argparse.ArgumentTypeError(
-            "Unknown client. Use one of: " + ", ".join(f"{key} ({row.name})" for key, row in CLIENTS.items()) + ".")
-    return value
-
-
 def rules(agent):
     """What PROTOCOL.md leaves to the client: printed by join, and by `rules` for a session that resumes without it."""
     row = CLIENTS[agent]
-    text = [f"RULES for {row.name}:", row.waiting,
+    text = [f"RULES for {row.name}:", BACKGROUND.format(how=row.background) if row.background else FOREGROUND,
             f"- Subagents: {row.subagents or 'the mechanism of this client, if it has one'}."]
     if row.sandbox:
-        text.append("- If the terminal sandbox denies writing to `<AGENTS>/channels/`, run `channel.py` calls outside"
-                    f" the sandbox ({row.sandbox}).")
-    text += [f"- {rule}" for rule in row.more]
+        text.append("- If the terminal sandbox denies writing to `<AGENTS>/channels/`, run `channel.py` calls"
+                    f" {clients.outside_sandbox(agent)}.")
+    text += [f"- {rule}" for rule in MORE.get(agent, ())]
     return "\n".join(text)
 
 
@@ -517,7 +511,7 @@ def operate(args):
 parser = argparse.ArgumentParser()
 commands = parser.add_subparsers(dest="action", required=True)
 p = commands.add_parser("join")
-p.add_argument("agent", type=client)
+p.add_argument("agent", type=clients.parse)
 roles = p.add_mutually_exclusive_group()
 roles.add_argument("--worker", action="store_true", help="join an active channel, waiting up to five minutes (default)")
 roles.add_argument("--leader", action="store_true", help="take over an active channel or create one")
@@ -528,7 +522,7 @@ g.add_argument("--channel", metavar="CHANNEL", type=Path)
 p = commands.add_parser("archive", help="rename an active channel to .old.txt")
 p.add_argument("channel", metavar="CHANNEL", type=Path)
 p = commands.add_parser("rules", help="print the rules join printed for this client; writes nothing")
-p.add_argument("agent", type=client)
+p.add_argument("agent", type=clients.parse)
 for action in ["send", "read", "wait"]:
     p = commands.add_parser(action)
     p.add_argument("channel", metavar="CHANNEL", type=Path)
@@ -560,6 +554,5 @@ except OSError as error:
     if error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
         raise
     agent = getattr(args, "agent", None) or getattr(args, "sender", "").split("-")[0]
-    how = CLIENTS[agent].sandbox if agent in CLIENTS else None
-    raise SystemExit(f"Cannot write channel data: {error}. If a sandbox denies it, run channel.py calls outside the"
-                     f" sandbox{f' ({how})' if how else ''}.") from None
+    raise SystemExit(f"Cannot write channel data: {error}. If a sandbox denies it, run channel.py calls"
+                     f" {clients.outside_sandbox(agent)}.") from None
