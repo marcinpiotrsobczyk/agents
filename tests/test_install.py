@@ -331,6 +331,134 @@ class InstallTests(Sandbox):
         self.assertFalse(os.path.lexists(gemini / "config"))
 
 
+class UninstallTests(Sandbox):
+    def links(self, root):
+        skills = root / "skills"
+        return sorted(path.name for path in skills.iterdir() if path.is_symlink()) if skills.is_dir() else []
+
+    def removed(self, output):
+        return [line for line in output.splitlines() if line.startswith("unlinked (")]
+
+    def test_uninstall_removes_every_link_and_a_second_run_is_a_noop(self):
+        claude = self.profile(".claude", "history.jsonl")
+        codex = self.profile(".codex")
+        self.profile(".vibe")
+        empty = self.snapshot()
+        self.install()
+        result = self.install("--uninstall")
+        self.assertEqual(len(self.removed(result.stdout)), 9)
+        self.assertIn(f"unlinked (claude): {claude / 'skills' / 'light-channel'}", result.stdout)
+        for root in (claude, codex):
+            self.assertEqual(list((root / "skills").iterdir()), [])
+        after = self.snapshot()
+        self.assertEqual([entry for entry in after if not entry[0].endswith("/skills")], empty)
+        result = self.install("--uninstall")
+        self.assertEqual(self.removed(result.stdout), [])
+        self.assertIn("Nothing to uninstall", result.stdout)
+        self.assertEqual(self.snapshot(), after)
+        self.install()
+        self.assertLinked(claude)
+
+    def test_uninstall_works_only_in_the_listed_roots(self):
+        marked = self.profile(".claude", "history.jsonl")
+        first = self.profile("first")
+        second = self.profile("second")
+        self.install()
+        self.install("--claude", first, "--codex", second)
+        result = self.install("--uninstall", "--codex", second)
+        self.assertEqual(len(self.removed(result.stdout)), 3)
+        self.assertEqual(self.links(second), [])
+        self.assertLinked(first)
+        self.assertLinked(marked)
+
+    def test_uninstall_leaves_what_the_installer_did_not_link(self):
+        root = self.profile("taken")
+        skills = root / "skills"
+        skills.mkdir()
+        (skills / "channel").mkdir()
+        (skills / "channel" / "SKILL.md").write_text("someone else's skill\n")
+        (skills / "light-channel").write_text("x\n")
+        (skills / "webchat").symlink_to(self.base / "elsewhere" / "webchat")
+        (skills / "other").mkdir()
+        (skills / "outside").symlink_to(self.base, target_is_directory=True)
+        # A link to something deeper in the repository is not one the installer makes.
+        (skills / "deep").symlink_to(self.repo / "skill" / "agents", target_is_directory=True)
+        before = self.snapshot()
+        result = self.install("--uninstall", "--kimi", root)
+        self.assertEqual(self.removed(result.stdout), [])
+        self.assertIn(f"kept (kimi): {skills / 'channel'} is a directory", result.stdout)
+        self.assertIn(f"kept (kimi): {skills / 'light-channel'} is a file", result.stdout)
+        self.assertIn(f"kept (kimi): {skills / 'webchat'} is a symlink to ", result.stdout)
+        for name in ("other", "outside", "deep"):
+            self.assertNotIn(str(skills / name), result.stdout)
+        self.assertIn("Nothing to uninstall", result.stdout)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_uninstall_removes_the_link_to_a_skill_that_was_renamed(self):
+        root = self.profile(".claude", "history.jsonl")
+        self.install()
+        stale = root / "skills" / "channels2"
+        stale.symlink_to(self.repo / "channels2", target_is_directory=True)
+        self.assertFalse(stale.exists())
+        result = self.install("--uninstall")
+        self.assertIn(f"unlinked (claude): {stale}", result.stdout)
+        self.assertEqual(len(self.removed(result.stdout)), 4)
+        self.assertFalse(os.path.lexists(stale))
+
+    def test_uninstall_dry_run_lists_the_links_and_writes_nothing(self):
+        root = self.profile(".claude", "history.jsonl")
+        self.install()
+        before = self.snapshot()
+        result = self.install("--uninstall", "--dry-run")
+        for name, source in self.skills.items():
+            self.assertIn(f"would unlink (claude): {root / 'skills' / name} -> {source}", result.stdout)
+        self.assertEqual(self.removed(result.stdout), [])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_uninstall_removes_links_to_the_materialized_copy_and_keeps_the_copy(self):
+        for case in ("named", "default"):
+            with self.subTest(case=case):
+                store = self.base / case / "agents"
+                grok = self.profile(f"{case}/.grok")
+                if case == "named":
+                    where = ("--materialize", store)
+                else:
+                    # The copy in its default place is found without being named.
+                    where = ()
+                    self.env["CHANNEL_INSTALL_MATERIALIZE"] = str(store)
+                self.install("--materialize", store, "--grok", grok)
+                self.assertEqual(len(self.links(grok)), 3)
+                marker = store / "light-channel" / "data" / "main.jsonl"
+                marker.write_text("data\n")
+                result = self.install("--uninstall", *where, "--grok", grok)
+                self.assertEqual(len(self.removed(result.stdout)), 3)
+                self.assertEqual(self.links(grok), [])
+                self.assertIn(f"left in place: {store}", result.stdout)
+                self.assertEqual(marker.read_text(), "data\n")
+                self.assertTrue((store / "skill" / "SKILL.md").is_file())
+
+    def test_uninstall_never_makes_the_copy(self):
+        root = self.profile(".claude", "history.jsonl")
+        store = self.base / "share" / "agents"
+        self.install()
+        result = self.install("--uninstall", "--materialize", store)
+        self.assertEqual(len(self.removed(result.stdout)), 3)
+        self.assertFalse(store.exists())
+        self.assertNotIn("left in place", result.stdout)
+        self.assertEqual(self.links(root), [])
+
+    def test_uninstall_needs_no_skill_files_and_no_profile(self):
+        shutil.rmtree(self.repo / "light-channel")
+        result = self.install("--uninstall")
+        self.assertIn("Nothing to uninstall", result.stdout)
+        root = self.profile(".codex")
+        (root / "skills").mkdir()
+        (root / "skills" / "light-channel").symlink_to(self.repo / "light-channel")
+        result = self.install("--uninstall")
+        self.assertEqual(len(self.removed(result.stdout)), 1)
+        self.assertEqual(self.links(root), [])
+
+
 class SkillTests(Sandbox):
     def test_repository_skill_layout(self):
         skill = REPO / "skill"

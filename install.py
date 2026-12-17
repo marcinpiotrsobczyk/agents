@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Link the channel, light-channel and webchat skills into Claude Code, Codex, Kimi Code, Vibe, Antigravity, Qwen Code and Grok configuration directories."""
+"""Link the channel, light-channel and webchat skills into Claude Code, Codex, Kimi Code, Vibe, Antigravity, Qwen Code
+and Grok configuration directories, or remove those links with --uninstall."""
 import argparse
 import os
 from pathlib import Path
@@ -153,11 +154,55 @@ def preflight(targets, sources):
     return create, present, conflicts
 
 
+def installed(targets, trees):
+    """Under each ROOT/skills: the links to a directory of one of trees, whatever their names, so that a link to
+    a skill since renamed counts too; and the entries that hold a skill's name but are something else."""
+    links, kept, seen = [], [], set()
+    names = {name for name, _ in SKILLS}
+    for client, root in targets:
+        skills_dir = Path(os.path.abspath(root)) / "skills"
+        key = Path(os.path.realpath(skills_dir))
+        if key in seen or not skills_dir.is_dir():
+            continue
+        seen.add(key)
+        for entry in sorted(skills_dir.iterdir()):
+            # realpath also names the target of a link whose target is gone.
+            if entry.is_symlink() and Path(os.path.realpath(entry)).parent in trees:
+                links.append((client, entry))
+            elif entry.name in names:
+                kept.append((client, entry))
+    return links, kept
+
+
+def uninstall(args):
+    """Remove the links that lead into this repository or the --materialize copy; copy nothing, delete no data."""
+    store = Path(os.path.realpath(args.materialize or default_materialize_dir()))
+    targets = roots(args)
+    links, kept = installed(targets, {REPO, store})
+    for client, path in kept:
+        print(f"kept ({client}): {path} is {describe(path)}, not a link into this repository or its copy")
+    for client, link in links:
+        if args.dry_run:
+            print(f"would unlink ({client}): {link} -> {os.readlink(link)}")
+            continue
+        try:
+            link.unlink()
+        except OSError as error:
+            sys.exit(f"Cannot remove {link}: {error}. Links reported above as unlinked are gone.")
+        print(f"unlinked ({client}): {link}")
+    if not links:
+        where = ", ".join(str(Path(os.path.abspath(root)) / "skills") for _, root in targets)
+        print(f"Nothing to uninstall: no link to these skills in {where or 'any configuration directory'}.")
+    if store != REPO and store.is_dir():
+        print(f"left in place: {store}, the --materialize copy with its channels and mailbox; delete it yourself")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Install the channel, light-channel and webchat skills at ROOT/skills/channel,"
-                    " ROOT/skills/light-channel and ROOT/skills/webchat.\n"
-                    "Pass --claude, --codex, --kimi, --vibe, --agy, --qwen or --grok to install only in the directories you list.\n"
+                    " ROOT/skills/light-channel and ROOT/skills/webchat, or remove them with --uninstall.\n"
+                    "Pass --claude, --codex, --kimi, --vibe, --agy, --qwen or --grok to work only in the directories"
+                    " you list.\n"
                     "With none of these options, the installer uses the default profiles and any extra\n"
                     "Claude Code, Codex, Kimi Code, Vibe, Antigravity, Qwen Code or Grok directories"
                     f" in {EXTRA_ROOTS} (separated by {os.pathsep!r}).",
@@ -165,8 +210,15 @@ def main():
         epilog=("Examples\n"
                 "  ./install.py --claude /profiles/claude --codex /profiles/codex --agy /profiles/gemini/config\n"
                 f"  {EXTRA_ROOTS}=/profiles/claude{os.pathsep}/profiles/vibe ./install.py\n"
-                "  git clone … /tmp/agents && python3 /tmp/agents/install.py --materialize"))
+                "  git clone … /tmp/agents && python3 /tmp/agents/install.py --materialize\n"
+                "  ./install.py --uninstall --dry-run"))
     parser.add_argument("--dry-run", action="store_true", help="show the planned links and conflicts, write nothing")
+    parser.add_argument(
+        "--uninstall", action="store_true",
+        help="remove the skill links from the same directories: every link in ROOT/skills that leads into this"
+             " repository or the --materialize copy (DIR, or its default place). Directories, files, links to"
+             " other places and the copy itself stay",
+    )
     parser.add_argument(
         "--materialize",
         nargs="?",
@@ -190,6 +242,9 @@ def main():
     parser.add_argument("--grok", metavar="ROOT", action="append", default=[],
                         help="a Grok home directory; repeatable")
     args = parser.parse_args()
+    if args.uninstall:
+        uninstall(args)
+        return
     for _, source in skills_in(REPO):
         if not (source / "SKILL.md").is_file():
             sys.exit(f"Missing {source / 'SKILL.md'}; run install.py from the channel repository.")

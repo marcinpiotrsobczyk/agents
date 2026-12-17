@@ -31,13 +31,15 @@ export CHANNEL_INSTALL_EXTRA_ROOTS="/profiles/claude:/profiles/codex"
 ./install.py
 ```
 
-Replace the example paths with your profile directories. Add `--dry-run` to either command to preview the links and any conflicts. If `skills/channel`, `skills/light-channel` or `skills/webchat` already holds anything other than a link to this repository's skill, the installer writes nothing anywhere, lists the conflict and exits with an error; move the old entry away yourself. Running it again changes nothing. After pulling a version that adds a skill, run it again: it adds only the missing links.
+Replace the example paths with your profile directories. Add `--dry-run` to either command to preview the links and any conflicts. If `skills/channel`, `skills/light-channel` or `skills/webchat` already holds anything other than a link to this repository's skill, the installer writes nothing anywhere, lists the conflict and exits with an error; move the old entry away yourself. Running it again changes nothing. After pulling a version that adds a skill, run it again: it adds only the missing links. After one that renames or drops a skill, run `./install.py --uninstall` first, because the installer never removes a link on its own.
 
 To install from a temporary clone and keep working after you delete it or reboot, pass `--materialize`. It copies `channel.py`, `PROTOCOL.md`, `skill/`, `light-channel/`, `webchat/` and creates `channels/` and `light-channel/data/` under `~/.local/share/agents` (or `$XDG_DATA_HOME/agents`, or the directory in `$CHANNEL_INSTALL_MATERIALIZE`), then links your profiles there. Re-run the same command from a fresher clone to refresh the copied files; existing `channels/` and `light-channel/data/` directories are left as they are. Profile links still go into each client's `skills/` directory as symlinks, not copies.
 
 ```sh
 git clone <url> /tmp/agents && python3 /tmp/agents/install.py --materialize --grok
 ```
+
+To remove the skills, run `./install.py --uninstall`. It works in the same directories as the installer, takes the same profile options and `--dry-run`, and removes every link in `skills/` that leads into this repository or into the `--materialize` copy; name a copy in another place with `--materialize DIR`. A link that an earlier version made to a skill since renamed goes too. Directories, files and links to other places stay and are listed when they hold a skill's name. The copy also stays, with its `channels/` and `light-channel/data/`: delete that directory yourself.
 
 Agents start the skill only when you invoke it:
 
